@@ -376,6 +376,11 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("directory kept  ", secondary()),
             Span::styled("(y confirm · n cancel)", secondary()),
         ]),
+        Mode::ConfirmRelogin { name } => Line::from(vec![
+            Span::styled(format!(" sign in '{name}'? "), Style::default().fg(ACCENT)),
+            Span::styled("re-runs the Claude login  ", secondary()),
+            Span::styled("(y confirm · n cancel)", secondary()),
+        ]),
         Mode::PostAdd { name } => Line::from(vec![
             Span::styled(format!(" added '{name}' "), Style::default().fg(Color::Green)),
             Span::styled("— sign in with Claude?  ", Style::default().fg(ACCENT)),
@@ -385,7 +390,10 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         // list; esc backs out.
         Mode::Settings => Line::from(vec![
             Span::styled(" settings — ", Style::default().fg(ACCENT)),
-            Span::styled("↑↓ move · a add · e edit · d delete · esc back", secondary()),
+            Span::styled(
+                "↑↓ move · a add · e edit · l login · d delete · esc back",
+                secondary(),
+            ),
         ]),
         Mode::Normal => {
             if let Some(status) = &app.status {
@@ -541,6 +549,32 @@ mod tests {
             .collect();
         assert!(text.contains("0%"), "compact shows 0%, got {text:?}");
         assert!(!text.contains("n/a"), "compact has no n/a, got {text:?}");
+    }
+
+    #[test]
+    fn settings_footer_offers_login_and_prompts_before_running_it() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::with_roots(dir.path().join("home"), dir.path().join("cfg"));
+        std::fs::create_dir_all(&paths.home).unwrap();
+        let mut mgr = Manager::load(paths).unwrap();
+        mgr.add("paul-nhost", None).unwrap();
+
+        let mut app = App::new(&mut mgr);
+        let mut terminal = Terminal::new(TestBackend::new(MAX_WIDTH, 12)).unwrap();
+
+        app.open_settings();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let footer = rows(&terminal).pop().unwrap();
+        // The whole menu has to fit the clamped width, or the last key is cut off.
+        assert!(footer.contains("l login"), "login key in the settings menu: {footer:?}");
+        assert!(footer.contains("esc back"), "menu fits the width: {footer:?}");
+
+        // Choosing it asks for confirmation rather than launching straight away.
+        app.begin_relogin();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let footer = rows(&terminal).pop().unwrap();
+        assert!(footer.contains("sign in 'paul-nhost'?"), "got {footer:?}");
+        assert!(footer.contains("y confirm"), "prompt fits the width: {footer:?}");
     }
 
     #[test]

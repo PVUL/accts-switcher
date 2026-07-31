@@ -20,7 +20,7 @@ future wrapper) follow the active account automatically.
 │      usage unavailable                                                  │
 │      last used: never   [not signed in]                                 │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ ↑↓ move · enter switch · a add · e edit · d delete · r refresh · q quit │
+│ ↑↓ move · enter switch · r refresh · m min · s settings · q quit         │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -233,6 +233,22 @@ claude                        # follows the active profile via CLAUDE_CONFIG_DIR
 Once signed in, `claude-switcher` reads the account email from the profile's
 `.claude.json` and shows it in parentheses.
 
+### Re-signing in an account
+
+When a profile's token has expired, or it got signed into the wrong account
+(the row shows `[WRONG ACCOUNT]`), re-run the sign-in from the settings menu:
+`S` then `L`, confirm with `y`. The TUI closes and runs
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-<name> claude auth login --email <bound account>
+```
+
+— the same OAuth browser flow `/login` runs inside Claude Code, pointed at that
+profile's own directory and pre-filled with the account the profile is bound to.
+The **active profile is left alone**: the token is keyed to the profile's own
+directory, so re-signing an account in never means switching to it. Cancelling
+the flow (`Ctrl-C`) leaves the existing login untouched.
+
 ### TUI keys
 
 | Key              | Action                                                       |
@@ -240,11 +256,19 @@ Once signed in, `claude-switcher` reads the account email from the profile's
 | `↑`/`k`, `↓`/`j` | Move selection (incl. the header auto-refresh toggle)        |
 | `Enter`          | Switch to the selected profile; press it again on the now-active profile to close. Toggles auto-refresh when the header is focused |
 | `R`              | Manual refresh of usage (also resets the auto-refresh timer) |
+| `M`              | Toggle the compact (minimal) one-line-per-profile view       |
+| `S`              | Open the settings menu (`Esc` backs out)                     |
+| `Q` / `Esc`      | Quit                                                         |
+
+The actions that change a profile live behind `S` so a stray keypress on the
+list can't add, rename, re-authenticate, or remove an account:
+
+| Key (after `S`)  | Action                                                       |
+| ---------------- | ------------------------------------------------------------ |
 | `A`              | Add a profile (then `Enter` to sign in with Claude, `Esc` to skip) |
 | `E`              | Edit (rename) the selected profile                           |
+| `L`              | Re-run the Claude sign-in for the selected profile (`y` to confirm) |
 | `D`              | Delete (unmanage) the profile                                |
-| `M`              | Toggle the compact (minimal) one-line-per-profile view       |
-| `Q` / `Esc`      | Quit                                                         |
 
 No mouse required.
 

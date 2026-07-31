@@ -140,7 +140,8 @@ fn walk(mgr: &mut Manager, mode: Mode, yes: bool) -> Result<bool> {
             }
         } else {
             report(WARN, &format!("'{}' is not signed in", p.name));
-            report(WARN, &format!("    fix: claude-switcher switch {} && claude   (then /login)", p.name));
+            report(WARN, &format!("    fix: CLAUDE_CONFIG_DIR={} claude auth login", p.raw_path));
+            report(WARN, "         (or in the TUI: s settings, then l login)");
             healthy = false;
         }
     }
@@ -180,7 +181,7 @@ fn diagnose_usage(active_name: &str) {
             report(WARN, "usage unavailable: CLAUDE_CODE_OAUTH_TOKEN is a coding-only");
             report(WARN, "    setup-token (missing the user:profile scope). It runs Claude");
             report(WARN, "    fine, but usage/sign-in display needs a real interactive login:");
-            report(WARN, &format!("    claude-switcher switch {active_name} && claude   (then /login)"));
+            report(WARN, &format!("    claude-switcher switch {active_name} && claude auth login"));
         }
         EnvToken::Usable => {
             report(WARN, "usage unavailable for the active profile (sign in with `claude`)");

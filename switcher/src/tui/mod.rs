@@ -15,7 +15,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use crate::error::Result;
 use crate::manager::Manager;
 
-use app::{App, Mode};
+use app::{App, LoginKind, LoginLaunch, Mode};
 use ui::{CHROME_LINES, COMPACT_ROWS_PER_PROFILE, ROWS_PER_PROFILE};
 
 /// Entry point from `main` when no subcommand is given.
@@ -25,6 +25,7 @@ pub fn run(manager: &mut Manager) -> Result<()> {
         return Ok(());
     }
 
+    let home = manager.paths().home.clone();
     let mut app = App::new(manager);
     // Start on a clean screen: clear the terminal and home the cursor so the
     // inline viewport anchors at the top rather than wherever the shell prompt
@@ -44,29 +45,74 @@ pub fn run(manager: &mut Manager) -> Result<()> {
             break;
         }
     }
-    // Once the TUI is fully torn down (raw mode off, viewport cleared), launch
-    // `claude` in a just-added account if the user chose to sign in.
-    if let Some(dir) = app.take_launch_login() {
-        launch_claude_login(&dir);
+    // Once the TUI is fully torn down (raw mode off, viewport cleared), run any
+    // sign-in the user asked for — a just-added account, or a re-login.
+    if let Some(launch) = app.take_launch_login() {
+        launch_claude_login(&launch, &home);
     }
     Ok(())
 }
 
-/// Run `claude` so the user can sign in to a freshly-added account. Mirrors
-/// `claude-switcher-exec`: pins `CLAUDE_CONFIG_DIR` to the resolved profile dir
-/// (not the `~/.claude-switcher` symlink) so the OAuth token lands in this
-/// account's own slot. `claude` inherits the terminal for the interactive flow.
-fn launch_claude_login(config_dir: &std::path::Path) {
-    eprintln!("Launching Claude to sign in… (Ctrl-C to cancel)");
-    let status = std::process::Command::new("claude")
-        .env("CLAUDE_CONFIG_DIR", config_dir)
-        .status();
-    if let Err(e) = status {
-        eprintln!(
+/// Run the queued sign-in. Mirrors `claude-switcher-exec`: pins
+/// `CLAUDE_CONFIG_DIR` to the resolved profile dir (not the `~/.claude-switcher`
+/// symlink) so the OAuth token lands in this account's own slot — on macOS that
+/// slot is keyed by a hash of the dir, so a re-login can only ever touch the
+/// profile it was launched for. `claude` inherits the terminal for the
+/// interactive flow.
+fn launch_claude_login(launch: &LoginLaunch, home: &std::path::Path) {
+    let mut cmd = std::process::Command::new("claude");
+    cmd.env("CLAUDE_CONFIG_DIR", &launch.dir);
+    // Also the command to print if `claude` turns out not to be on PATH.
+    let manual = match launch.kind {
+        LoginKind::NewProfile => {
+            eprintln!("Launching Claude to sign in… (Ctrl-C to cancel)");
+            "claude".to_string()
+        }
+        LoginKind::Relogin => {
+            let mut manual = "claude auth login".to_string();
+            cmd.args(["auth", "login"]);
+            // Pre-populating the email makes it harder to sign the profile back
+            // into the wrong account.
+            if let Some(email) = &launch.email {
+                cmd.args(["--email", email]);
+                manual.push_str(&format!(" --email {email}"));
+            }
+            let as_who = launch.email.as_deref().map(|e| format!(" as {e}")).unwrap_or_default();
+            eprintln!(
+                "Signing '{}' in{as_who} — a browser window will open. (Ctrl-C to cancel)",
+                launch.name
+            );
+            manual
+        }
+    };
+    match cmd.status() {
+        Ok(_) => report_login_result(launch, home),
+        Err(e) => eprintln!(
             "claude-switcher: could not launch `claude` ({e}). Sign in yourself with:\n  \
-             CLAUDE_CONFIG_DIR={} claude",
-            config_dir.display()
-        );
+             CLAUDE_CONFIG_DIR={} {manual}",
+            launch.dir.display()
+        ),
+    }
+}
+
+/// After the flow exits, re-read the profile dir and say which account it now
+/// holds. A re-login is usually there to correct a wrong account, so landing on
+/// the wrong one again is worth naming here rather than leaving it to be noticed
+/// on the next TUI launch.
+fn report_login_result(launch: &LoginLaunch, home: &std::path::Path) {
+    let account = crate::detect::inspect(&launch.dir, home);
+    match (account.email.as_deref(), launch.email.as_deref()) {
+        (Some(signed_in), Some(bound)) if signed_in != bound => eprintln!(
+            "claude-switcher: '{}' is signed in as {signed_in}, but it's bound to {bound}.",
+            launch.name
+        ),
+        (Some(signed_in), _) => {
+            eprintln!("claude-switcher: '{}' is signed in as {signed_in}.", launch.name)
+        }
+        (None, _) if account.authenticated => {
+            eprintln!("claude-switcher: '{}' is signed in.", launch.name)
+        }
+        (None, _) => eprintln!("claude-switcher: '{}' is still not signed in.", launch.name),
     }
 }
 
@@ -142,7 +188,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::Normal => handle_normal(app, key),
         Mode::Settings => handle_settings(app, key),
         Mode::Input { .. } => handle_input(app, key),
-        Mode::ConfirmDelete { .. } => handle_confirm(app, key),
+        Mode::ConfirmDelete { .. } => handle_confirm(app, key, App::confirm_delete),
+        Mode::ConfirmRelogin { .. } => handle_confirm(app, key, App::confirm_relogin),
         Mode::PostAdd { .. } => handle_post_add(app, key),
     }
 }
@@ -181,6 +228,7 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Up | KeyCode::Char('k') => app.select_prev(),
         KeyCode::Char('a') | KeyCode::Char('A') => app.begin_add(),
         KeyCode::Char('e') | KeyCode::Char('E') => app.begin_rename(),
+        KeyCode::Char('l') | KeyCode::Char('L') => app.begin_relogin(),
         KeyCode::Char('d') | KeyCode::Char('D') => app.begin_delete(),
         _ => {}
     }
@@ -196,9 +244,10 @@ fn handle_input(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_confirm(app: &mut App, key: KeyEvent) {
+// Shared y/n prompt; `confirm` is the action the current mode is asking about.
+fn handle_confirm<'m>(app: &mut App<'m>, key: KeyEvent, confirm: fn(&mut App<'m>)) {
     match key.code {
-        KeyCode::Char('y') | KeyCode::Char('Y') => app.confirm_delete(),
+        KeyCode::Char('y') | KeyCode::Char('Y') => confirm(app),
         KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => app.cancel(),
         _ => {}
     }

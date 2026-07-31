@@ -34,6 +34,8 @@ pub enum Mode {
     Input { action: InputAction, buffer: String },
     /// Awaiting y/n confirmation for a delete.
     ConfirmDelete { name: String },
+    /// Awaiting y/n confirmation for re-running the Claude sign-in on a profile.
+    ConfirmRelogin { name: String },
     /// Shown right after adding an account: offer to launch `claude` so the
     /// user can sign the (empty) new profile in. Enter proceeds, Esc skips.
     PostAdd { name: String },
@@ -43,6 +45,30 @@ pub enum Mode {
 pub enum InputAction {
     Add,
     Rename { from: String },
+}
+
+/// A sign-in the TUI has queued to run once it has torn down and given the
+/// terminal back — the OAuth flow needs the raw terminal (and a browser).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginLaunch {
+    pub name: String,
+    /// The profile's own config dir, which `CLAUDE_CONFIG_DIR` is pinned to so
+    /// the token lands in this account's slot rather than the active one's.
+    pub dir: PathBuf,
+    /// The account the profile is bound to, used to pre-populate the login page
+    /// and to check afterwards that the right account signed in.
+    pub email: Option<String>,
+    pub kind: LoginKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginKind {
+    /// A just-added, empty profile: a plain `claude` run walks through
+    /// onboarding and the sign-in together.
+    NewProfile,
+    /// An existing profile: `claude auth login` — the same OAuth flow `/login`
+    /// runs inside Claude Code — without starting a session first.
+    Relogin,
 }
 
 pub struct App<'m> {
@@ -78,9 +104,9 @@ pub struct App<'m> {
     /// Set when a fetch batch is in progress; drives persisting the snapshot
     /// once every lookup has resolved.
     usage_persist_pending: bool,
-    /// When the user chooses to sign in a just-added account, the profile's
-    /// config dir to launch `claude` in after the TUI is torn down.
-    launch_login: Option<PathBuf>,
+    /// A sign-in to run after the TUI is torn down, from adding an account or
+    /// from the settings menu's re-login.
+    launch_login: Option<LoginLaunch>,
 }
 
 /// Minimum gap between manual usage refreshes.
@@ -486,6 +512,45 @@ impl<'m> App<'m> {
         self.mode = Mode::Settings;
     }
 
+    /// From the settings menu: offer to re-run the Claude sign-in for the
+    /// selected profile — the fix for a wrong account, an expired token, or a
+    /// profile that was never signed in. Confirmed first, since it replaces
+    /// whatever credentials that account currently holds.
+    pub fn begin_relogin(&mut self) {
+        let Some(p) = self.selected_profile() else {
+            self.status = Some("Select an account to sign in.".to_string());
+            return;
+        };
+        if !p.exists {
+            self.status = Some(format!("'{}' has no directory — run doctor first.", p.name));
+            return;
+        }
+        self.mode = Mode::ConfirmRelogin { name: p.name.clone() };
+    }
+
+    /// Confirmed: queue the sign-in and close the TUI so the flow owns the
+    /// terminal. The active profile is deliberately left alone — the token is
+    /// keyed to the profile's own directory, so re-logging an account in doesn't
+    /// mean switching to it.
+    pub fn confirm_relogin(&mut self) {
+        let Mode::ConfirmRelogin { name } = self.mode.clone() else {
+            return;
+        };
+        self.mode = Mode::Normal;
+        let Some(p) = self.profiles.iter().find(|p| p.name == name) else {
+            return;
+        };
+        self.launch_login = Some(LoginLaunch {
+            name,
+            // The bound account first: when a profile is signed into the wrong
+            // one, the account we want back is the bound one, not the live one.
+            email: p.expected_email.clone().or_else(|| p.email.clone()),
+            dir: p.path.clone(),
+            kind: LoginKind::Relogin,
+        });
+        self.should_quit = true;
+    }
+
     pub fn begin_add(&mut self) {
         self.mode = Mode::Input {
             action: InputAction::Add,
@@ -569,7 +634,12 @@ impl<'m> App<'m> {
         let _ = self.manager.switch(&name);
         self.reload();
         if let Some(p) = self.profiles.iter().find(|p| p.name == name) {
-            self.launch_login = Some(p.path.clone());
+            self.launch_login = Some(LoginLaunch {
+                name,
+                dir: p.path.clone(),
+                email: None,
+                kind: LoginKind::NewProfile,
+            });
         }
         self.mode = Mode::Normal;
         self.should_quit = true;
@@ -582,9 +652,9 @@ impl<'m> App<'m> {
         self.status = None;
     }
 
-    /// Take the pending sign-in launch (the new profile's config dir), if any.
-    /// Consumed by the terminal after the TUI is torn down.
-    pub fn take_launch_login(&mut self) -> Option<PathBuf> {
+    /// Take the pending sign-in, if any. Consumed by the terminal after the TUI
+    /// is torn down.
+    pub fn take_launch_login(&mut self) -> Option<LoginLaunch> {
         self.launch_login.take()
     }
 
@@ -677,7 +747,69 @@ mod tests {
         assert!(app.should_quit, "proceeding to login closes the TUI");
         assert!(app.profiles().iter().find(|p| p.name == "work").unwrap().active);
         let launch = app.take_launch_login().expect("login dir queued");
-        assert_eq!(launch, app.profiles().iter().find(|p| p.name == "work").unwrap().path);
+        assert_eq!(launch.dir, app.profiles().iter().find(|p| p.name == "work").unwrap().path);
+        assert_eq!(launch.kind, LoginKind::NewProfile, "a fresh profile runs plain `claude`");
+    }
+
+    #[test]
+    fn relogin_confirms_then_queues_the_flow_without_switching() {
+        let dir = tempdir().unwrap();
+        let mut mgr = manager(dir.path());
+        let mut app = App::new(&mut mgr);
+        for name in ["work", "personal"] {
+            app.begin_add();
+            for ch in name.chars() {
+                app.input_push(ch);
+            }
+            app.commit_input();
+            app.skip_login();
+        }
+        // Bind "personal" to an account so the login page can be pre-populated.
+        std::fs::write(
+            app.profiles().iter().find(|p| p.name == "personal").unwrap().path.join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"paul@nhost.io"}}"#,
+        )
+        .unwrap();
+        app.reload(); // re-reads the accounts from disk
+        app.selected = app.profiles().iter().position(|p| p.name == "personal").unwrap() + 1;
+
+        // Asking for a re-login prompts first and queues nothing yet.
+        app.begin_relogin();
+        assert_eq!(app.mode, Mode::ConfirmRelogin { name: "personal".to_string() });
+        assert!(app.take_launch_login().is_none(), "nothing queued until confirmed");
+
+        app.confirm_relogin();
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.should_quit, "the flow needs the terminal, so the TUI closes");
+        let launch = app.take_launch_login().expect("relogin queued");
+        assert_eq!(launch.kind, LoginKind::Relogin);
+        assert_eq!(launch.name, "personal");
+        assert_eq!(launch.email.as_deref(), Some("paul@nhost.io"));
+        // "work" auto-activated as the first profile and stays active: a
+        // re-login writes to the profile's own dir, so it must not switch.
+        assert!(app.profiles().iter().find(|p| p.name == "work").unwrap().active);
+        assert!(!app.profiles().iter().find(|p| p.name == "personal").unwrap().active);
+    }
+
+    #[test]
+    fn relogin_needs_a_selected_profile() {
+        let dir = tempdir().unwrap();
+        let mut mgr = manager(dir.path());
+        let mut app = App::new(&mut mgr);
+        app.begin_add();
+        for ch in "work".chars() {
+            app.input_push(ch);
+        }
+        app.commit_input();
+        app.skip_login();
+
+        // On the header row there's no account to sign in.
+        app.open_settings();
+        app.selected = 0;
+        app.begin_relogin();
+        assert_eq!(app.mode, Mode::Settings, "stays in the settings menu");
+        assert!(app.status.as_deref().unwrap().contains("Select an account"));
+        assert!(app.take_launch_login().is_none());
     }
 
     #[test]
