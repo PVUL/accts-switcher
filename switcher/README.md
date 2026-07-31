@@ -426,6 +426,24 @@ Module layout:
 | `usage.rs`               | Opt-in usage-limit lookup (token + endpoint)      |
 | `tui/`                   | Ratatui UI (`app` state, `ui` render, event loop) |
 
+## Versioning
+
+Releases are CalVer tags — `vYYYY.MM.DD.N` (`N` = the Nth release that day).
+The running build always says which one it came from:
+
+```sh
+claude-switcher --version
+#   v2026.07.19.1             built at the release
+#   v2026.07.19.1+3.a3bbb92   3 commits past it, at a3bbb92
+```
+
+The `+<n>.<sha>` tail is build metadata, not part of a tag — so a dev build can
+never be mistaken for a release we cut. [`scripts/version`](../scripts/version)
+is the only place that format lives: `build.rs` bakes its output into the binary
+(shown by `--version` and in the TUI header), and trzq runs the same script to
+decide whether a machine's installed binary is stale. Nix/CI builds see no git
+history, so they pass the pinned tag in `CLAUDE_SWITCHER_VERSION` instead.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

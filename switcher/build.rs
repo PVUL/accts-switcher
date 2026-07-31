@@ -7,20 +7,23 @@
 //! Resolution order, most-authoritative first:
 //!   1. `CLAUDE_SWITCHER_VERSION` env — how nix/CI stamp the pinned release tag,
 //!      since those builds see a source tarball with no git history.
-//!   2. `git describe --tags --always` — the everyday `make install` path. This
-//!      is *exactly* what trzq compares against as its build-freshness target,
-//!      so the running binary advertises the checkout it was built from.
+//!   2. `../scripts/version` — the everyday `make install` path. That script is
+//!      the one place the format lives (`vYYYY.MM.DD.N`, plus `+<n>.<sha>` past
+//!      a tag), and trzq runs the *same* script for its build-freshness target,
+//!      so the baked-in string and the target can't drift.
 //!   3. the crate version — last resort in a bare tarball with neither.
 //!
 //! Exposed to the crate as `env!("CLAUDE_SWITCHER_VERSION_STR")` via rustc-env.
 
+use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    // Re-stamp when the override changes or the git position moves. Best-effort:
-    // these paths are absent in a tarball build, which harmlessly does nothing.
+    // Re-stamp when the override changes, the git position moves, or the script
+    // that defines the format changes. Best-effort: these paths are absent in a
+    // tarball build, which harmlessly does nothing.
     println!("cargo:rerun-if-env-changed=CLAUDE_SWITCHER_VERSION");
-    for p in [".git/HEAD", "../.git/HEAD", "../.git/refs/tags"] {
+    for p in [".git/HEAD", "../.git/HEAD", "../.git/refs/tags", "../scripts/version"] {
         println!("cargo:rerun-if-changed={p}");
     }
     println!("cargo:rustc-env=CLAUDE_SWITCHER_VERSION_STR={}", resolve_version());
@@ -33,17 +36,22 @@ fn resolve_version() -> String {
             return v.to_string();
         }
     }
-    if let Some(v) = git_describe() {
+    if let Some(v) = repo_version() {
         return v;
     }
     format!("v{}", std::env::var("CARGO_PKG_VERSION").unwrap_or_default())
 }
 
-fn git_describe() -> Option<String> {
-    let out = Command::new("git")
-        .args(["describe", "--tags", "--always"])
-        .output()
-        .ok()?;
+/// Ask the repo for its canonical version. Invoked through `sh` so a lost exec
+/// bit (tarball, odd checkout) doesn't silently drop us to the crate version.
+fn repo_version() -> Option<String> {
+    let script: PathBuf = [&std::env::var("CARGO_MANIFEST_DIR").ok()?, "..", "scripts", "version"]
+        .iter()
+        .collect();
+    if !script.is_file() {
+        return None;
+    }
+    let out = Command::new("sh").arg(script).output().ok()?;
     if !out.status.success() {
         return None;
     }

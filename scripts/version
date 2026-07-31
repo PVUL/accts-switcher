@@ -1,0 +1,39 @@
+#!/usr/bin/env sh
+# The canonical version string for this checkout — one source of truth for
+# "which build is this?", shared by switcher/build.rs (bakes it into the binary)
+# and trzq (compares it against the installed binary to judge build freshness).
+#
+# Releases are CalVer tags: vYYYY.MM.DD.N. A build sitting *on* a tag is that
+# tag, verbatim. A build past one is that release plus build metadata:
+#
+#   v2026.07.19.1             exactly the release
+#   v2026.07.19.1+3.a3bbb92   3 commits past it, at a3bbb92
+#
+# git describe's own suffix (v2026.07.19.1-3-ga3bbb92) breaks the convention:
+# the `-3-g…` reads as part of the tag, so the string no longer looks like a
+# version we ever cut. `+<n>.<sha>` is SemVer build metadata — the release the
+# build descends from stays legible, and the extra bit is unambiguously "not a
+# release". Keeping both consumers on this script is what stops the baked-in
+# version and trzq's target from drifting into a false "stale-build".
+set -eu
+
+repo="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$repo" || exit 1
+
+# No git (source tarball, nix build): the caller falls back — nix passes the
+# pinned tag in CLAUDE_SWITCHER_VERSION, so it never needs us.
+git rev-parse --git-dir >/dev/null 2>&1 || exit 1
+sha="$(git rev-parse --short=7 HEAD 2>/dev/null)" || exit 1
+
+if tag="$(git describe --tags --abbrev=0 2>/dev/null)"; then
+    count="$(git rev-list --count "$tag..HEAD" 2>/dev/null || echo 0)"
+    if [ "$count" -eq 0 ]; then
+        printf '%s\n' "$tag"
+    else
+        printf '%s+%s.%s\n' "$tag" "$count" "$sha"
+    fi
+else
+    # Tagless clone (before the first release): still answer with something
+    # comparable so freshness checks work.
+    printf 'v0.0.0+%s\n' "$sha"
+fi
