@@ -495,12 +495,36 @@ function installFooter(pi: ExtensionAPI, ctx: ExtensionContext): void {
 	});
 }
 
+// --- Stream-idle watchdog headroom -----------------------------------------
+//
+// The bridge's first-output watchdog (described below) fires after
+// CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT of silence and ends the turn with a
+// *retryable* error. Pi retries — and the retry TEARS DOWN the in-flight query,
+// orphaning every tool result that hadn't been delivered back yet. Those holes
+// are permanent: the assistant's tool_use blocks lose their matching
+// tool_result, so on every later session rebuild the bridge re-pairs them with
+// synthetic "[no tool result recorded]" blocks and re-reports the loss as an
+// error — once per rebuild, for the rest of the conversation's life. One stall
+// therefore becomes a banner that never stops.
+//
+// The stock 90s is well inside normal upstream slowness for a long turn, so
+// give the watchdog real headroom before it declares a stall. A genuine stall
+// still gets caught — it just costs 5m instead of 90s, and the auto-continue
+// below then resumes it unattended.
+//
+// Tunable: export CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT to override (bare number =
+// seconds; "ms"/"s"/"m" suffixes accepted; 0 disables the watchdog entirely).
+// Read live per query by the bridge, so setting it here at load is enough.
+if (!process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT?.trim()) {
+	process.env.CLAUDE_BRIDGE_STREAM_IDLE_TIMEOUT = "5m";
+}
+
 // --- Auto-continue on a stream-idle pause ----------------------------------
 //
 // The Claude bridge (@vanillagreen/pi-claude-bridge) runs a first-output
-// watchdog: if Claude Code accepts a turn but streams nothing for ~90s
-// (upstream overload / slowness), it ends the turn with a *retryable* error
-// tagged rateLimitType "stream_idle" — a mid-conversation PAUSE, not a real
+// watchdog: if Claude Code accepts a turn but streams nothing for the idle
+// window above (upstream overload / slowness), it ends the turn with a
+// *retryable* error tagged rateLimitType "stream_idle" — a PAUSE, not a real
 // stop. Pi surfaces the error and waits; the turn then sits dead until someone
 // types "continue". Sometimes that's minutes or hours later, because nobody saw
 // the message. This re-sends "continue" automatically, with exponential
