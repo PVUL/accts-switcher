@@ -1,11 +1,14 @@
 /**
  * claude-switcher pi extension.
  *
- * Three features:
+ * Four features:
  *  1. Footer status — the active account + 5-hour usage on the footer's path row.
  *  2. /claude-switcher [account] — change the active Claude account without leaving pi
  *     (flips the symlink, re-points this process, reloads so history carries).
- *  3. Account pinning — pin this session to one account so every bridge
+ *  3. /claude-login [account] — sign an account in (or back in) from inside pi,
+ *     including on a headless box: shows the sign-in link, takes the pasted code
+ *     (see login.ts for the pty plumbing).
+ *  4. Account pinning — pin this session to one account so every bridge
  *     child-exec stays on it (via CLAUDE_SWITCHER_PIN), even if the symlink is
  *     flipped elsewhere; otherwise the bridge's underlying Claude Code sessions
  *     scatter across profile dirs and resume breaks. The account is *recorded
@@ -34,11 +37,12 @@
 import type { AssistantMessage } from "@mariozechner/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@mariozechner/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { authStatus, type LoginSession, resolveClaudeBinary, startLogin } from "./login.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -120,6 +124,8 @@ interface Account {
 	name: string;
 	active: boolean;
 	email?: string;
+	/** The email the profile is bound to (what it *should* be signed in as). */
+	expectedEmail?: string;
 	authenticated?: boolean;
 	/** Config directory, possibly `~`-prefixed (e.g. `~/.claude-work`). */
 	path?: string;
@@ -627,6 +633,135 @@ function installAutoContinue(pi: ExtensionAPI): void {
 	anyPi.on("session_shutdown", () => { clearTimer(); attempts = 0; runMsg = undefined; });
 }
 
+// --- /claude-login ----------------------------------------------------------
+//
+// Signs a claude-switcher profile in without leaving pi. Runs `claude auth login`
+// pinned to the profile's own dir (as the switcher TUI's re-login does), shows
+// the sign-in link, then asks for the code the browser hands back. Where the
+// browser can reach claude's localhost callback (a local Mac), the flow finishes
+// on its own and the code prompt closes itself. Success is judged by
+// `claude auth status`, never by scraping the TUI.
+
+const LOGIN_WIDGET_KEY = "claude-switcher-login";
+let activeLogin: LoginSession | null = null;
+
+/** Best-effort: put the URL on the clipboard (pbcopy locally, OSC 52 over SSH). */
+function copyToClipboard(text: string): void {
+	try {
+		if (process.platform === "darwin" && !process.env.SSH_CONNECTION) {
+			const p = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
+			p.on("error", () => {});
+			p.stdin?.end(text);
+		} else if (process.stdout.isTTY) {
+			process.stdout.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
+		}
+	} catch {
+		// clipboard is a convenience; the link is on screen regardless
+	}
+}
+
+async function pickLoginAccount(ctx: ExtensionCommandContext, accounts: Account[]): Promise<Account | undefined> {
+	// Offer the account this session runs on first; it's the usual one to repair.
+	const ordered = [...accounts].sort(
+		(a, b) => Number(b.name === pinnedAccountName) - Number(a.name === pinnedAccountName),
+	);
+	const label = (a: Account) =>
+		[a.name, (a.expectedEmail ?? a.email) ? `(${a.expectedEmail ?? a.email})` : "", a.authenticated === false ? "· signed out" : ""].filter(Boolean).join("  ");
+	const picked = await ctx.ui.select("Sign in which Claude account?", ordered.map(label));
+	return picked ? ordered.find((a) => label(a) === picked) : undefined;
+}
+
+async function runLogin(ctx: ExtensionCommandContext, account: Account): Promise<void> {
+	if (!account.path) {
+		ctx.ui.notify(`claude-switcher has no config dir for ${account.name}`, "error");
+		return;
+	}
+	const claudeBin = resolveClaudeBinary();
+	if (!claudeBin) {
+		ctx.ui.notify("Can't find the `claude` CLI (set CLAUDE_SWITCHER_CLAUDE_BIN to its path).", "error");
+		return;
+	}
+	const configDir = expandHome(account.path);
+	const bound = account.expectedEmail ?? account.email;
+	const who = bound ? ` as ${bound}` : "";
+
+	activeLogin?.cancel();
+	let session: LoginSession;
+	try {
+		session = startLogin({ claudeBin, configDir, email: bound });
+	} catch (err) {
+		ctx.ui.notify(`Sign-in failed to start: ${err instanceof Error ? err.message : String(err)}`, "error");
+		return;
+	}
+	activeLogin = session;
+	ctx.ui.setWidget(LOGIN_WIDGET_KEY, [`Starting sign-in for ${account.name}${who}…`]);
+
+	try {
+		let url: string;
+		try {
+			url = await session.url;
+		} catch (err) {
+			const detail = session.tail(300);
+			ctx.ui.notify(
+				`Sign-in for ${account.name} didn't start: ${err instanceof Error ? err.message : String(err)}${detail ? `\n${detail}` : ""}`,
+				"error",
+			);
+			return;
+		}
+
+		copyToClipboard(url);
+		ctx.ui.setWidget(LOGIN_WIDGET_KEY, [
+			`Sign in ${account.name}${who}: open this link (it's on your clipboard too), approve, then paste the code below.`,
+			`\x1b]8;;${url}\x07→ Open the Claude sign-in page\x1b]8;;\x07`,
+			url,
+		]);
+
+		// The prompt and the child race: a browser on this machine completes the
+		// login via claude's localhost callback, so close the prompt when it exits.
+		const abort = new AbortController();
+		const exited = session.done.then((code) => {
+			abort.abort();
+			return code;
+		});
+		const code = await ctx.ui.input(`Paste the code for ${account.name}`, "code#state from the browser", {
+			signal: abort.signal,
+		});
+
+		if (!abort.signal.aborted) {
+			if (!code?.trim()) {
+				session.cancel();
+				ctx.ui.notify(`Sign-in for ${account.name} cancelled; its current login is untouched.`, "info");
+				return;
+			}
+			ctx.ui.setWidget(LOGIN_WIDGET_KEY, [`Finishing sign-in for ${account.name}…`]);
+			session.submit(code);
+			const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 90_000).unref?.());
+			if ((await Promise.race([exited, timeout])) === "timeout") session.cancel();
+		}
+
+		const status = await authStatus(claudeBin, configDir);
+		accountsCache = null;
+		snapshot = null;
+		refreshUsage();
+		if (!status.loggedIn) {
+			const detail = session.tail(300);
+			ctx.ui.notify(`${account.name} is still not signed in.${detail ? `\n${detail}` : ""}\nRun /claude-login to retry.`, "error");
+		} else if (bound && status.email && status.email !== bound) {
+			ctx.ui.notify(
+				`${account.name} is now signed in as ${status.email}, but it's bound to ${bound}. Run /claude-login ${account.name} again and pick the right account in the browser.`,
+				"warning",
+			);
+		} else {
+			const plan = status.subscriptionType ? ` · ${status.subscriptionType}` : "";
+			ctx.ui.notify(`${account.name} is signed in as ${status.email ?? "(unknown email)"}${plan}.`, "info");
+		}
+	} finally {
+		session.cancel(); // no-op once the flow ended
+		if (activeLogin === session) activeLogin = null;
+		ctx.ui.setWidget(LOGIN_WIDGET_KEY, undefined);
+	}
+}
+
 // --- Extension entry point -------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
@@ -667,11 +802,44 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		activeLogin?.cancel();
+		activeLogin = null;
 		footerInstalled = false;
 		if (pollTimer) {
 			clearInterval(pollTimer);
 			pollTimer = undefined;
 		}
+	});
+
+	// /claude-login [account] — sign a claude-switcher account in from inside pi.
+	pi.registerCommand("claude-login", {
+		description: "Sign a Claude account in (or back in) without leaving pi (claude-switcher)",
+		getArgumentCompletions: async (prefix) => {
+			const items = (await listAccounts())
+				.filter((a) => a.name.startsWith(prefix))
+				.map((a) => ({
+					value: a.name,
+					label: a.authenticated === false ? `${a.name} (signed out)` : a.name,
+					description: a.email,
+				}));
+			return items.length > 0 ? items : null;
+		},
+		handler: async (args, ctx) => {
+			if (!ctx.hasUI) return; // needs the link + code prompt
+			accountsCache = null; // fresh signed-in state for the picker
+			const accounts = await listAccounts();
+			if (accounts.length === 0) {
+				ctx.ui.notify("No claude-switcher accounts found (add one with `claude-switcher add <name>`)", "error");
+				return;
+			}
+			const name = args.trim();
+			const account = name ? accounts.find((a) => a.name === name) : await pickLoginAccount(ctx, accounts);
+			if (!account) {
+				if (name) ctx.ui.notify(`Unknown account: ${name}`, "error");
+				return;
+			}
+			await runLogin(ctx, account);
+		},
 	});
 
 	// /claude-switcher [account] — change the active Claude account without leaving pi.

@@ -1,7 +1,7 @@
 {
   "name": "pi-claude-switcher",
   "version": "0.1.0",
-  "description": "Pi extension for claude-switcher: shows the active Claude account + usage in the footer, and switches accounts in-session with /claude-switcher.",
+  "description": "Pi extension for claude-switcher: shows the active Claude account + usage in the footer, switches accounts in-session with /claude-switcher, and signs accounts in with /claude-login.",
   "type": "module",
   "license": "MIT",
   "author": "Paul Yun",
@@ -19,6 +19,7 @@
   ],
   "files": [
     "index.ts",
+    "login.ts",
     "README.md"
   ],
   "pi": {
@@ -28,7 +29,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node test/layout-check.mjs"
+    "test": "node test/layout-check.mjs && node --experimental-strip-types test/login-check.mjs"
   },
   "dependencies": {
     "@mariozechner/pi-tui": "^0.73.1"

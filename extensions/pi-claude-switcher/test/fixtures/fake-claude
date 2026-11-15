@@ -1,0 +1,25 @@
+#!/bin/sh
+# Stand-in for `claude auth login` / `claude auth status` in login-check.mjs.
+# Mimics the real TUI's shape: an OSC-8 hyperlinked URL, then a plain copy,
+# then a "Paste code" prompt that reads one line from the pty.
+if [ "$1 $2" = "auth status" ]; then
+  if [ -f "$CLAUDE_CONFIG_DIR/fake-login" ]; then
+    printf '{"loggedIn":true,"email":"%s","subscriptionType":"max"}\n' "$(cat "$CLAUDE_CONFIG_DIR/fake-login")"
+    exit 0
+  fi
+  echo '{"loggedIn":false,"authMethod":"none"}'
+  exit 1
+fi
+[ "$1 $2" = "auth login" ] || { echo "unexpected args: $*" >&2; exit 2; }
+email=""
+while [ $# -gt 0 ]; do [ "$1" = "--email" ] && email="$2"; shift; done
+url="https://claude.com/cai/oauth/authorize?code=true&client_id=fake&state=$(printf 'x%.0s' $(seq 1 200))"
+printf 'cols=%s\r\n' "$(stty size 2>/dev/null)"
+printf 'Browser didn'"'"'t open? Use the url below:\r\n\033]8;;%s\007\033[2m%s\033[22m\033]8;;\007\r\n' "$url" "$url"
+printf '\033[1mPaste code here if prompted >\033[0m '
+read -r code
+case "$code" in
+  good#*) mkdir -p "$CLAUDE_CONFIG_DIR"; printf '%s' "${email:-someone@example.com}" > "$CLAUDE_CONFIG_DIR/fake-login"
+          echo "Login successful. sk-ant-oat01-SECRET123"; exit 0 ;;
+  *)      echo "OAuth error: invalid code"; exit 1 ;;
+esac
