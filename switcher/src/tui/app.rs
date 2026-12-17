@@ -983,7 +983,7 @@ mod tests {
             profiles: HashMap::from([(
                 "work".to_string(),
                 Usage {
-                    five_hour: Some(Window { utilization: 42.0, resets_at: None }),
+                    five_hour: Some(Window { utilization: 42.0, resets_at: None, window_secs: None }),
                     seven_day: None,
                     seven_day_opus: None,
                 },

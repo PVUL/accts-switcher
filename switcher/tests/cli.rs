@@ -334,3 +334,92 @@ fn legacy_config_dir_is_migrated_with_a_back_compat_link() {
     assert!(new.join("profiles.json").is_file());
     assert!(legacy.is_symlink(), "legacy readers (trzq) still find profiles.json");
 }
+
+// ---- ChatGPT (pi openai-codex) -------------------------------------------------
+
+/// An unsigned JWT with the claims accts-switcher reads.
+fn fake_codex_token(email: &str, plan: &str) -> String {
+    fn b64(s: &str) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let b = s.as_bytes();
+        let mut out = String::new();
+        for c in b.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..=c.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            }
+        }
+        out
+    }
+    let payload = format!(
+        r#"{{"https://api.openai.com/auth":{{"chatgpt_plan_type":"{plan}","chatgpt_account_id":"acct"}},"https://api.openai.com/profile":{{"email":"{email}"}}}}"#
+    );
+    format!("{}.{}.sig", b64(r#"{"alg":"none"}"#), b64(&payload))
+}
+
+fn codex_run(h: &Harness, args: &[&str]) -> Output {
+    let mut full = vec!["codex"];
+    full.extend_from_slice(args);
+    Command::new(env!("CARGO_BIN_EXE_accts-switcher"))
+        .args(&full)
+        .env("ACCTS_SWITCHER_HOME", &h.home)
+        .env("ACCTS_SWITCHER_CONFIG_DIR", &h.config)
+        .env_remove("PI_CODING_AGENT_DIR")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn codex_adopt_list_switch_round_trip() {
+    let h = Harness::new();
+    let agent = h.home.join(".pi/agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    let auth = agent.join("auth.json");
+    let cred = |email: &str, plan: &str| {
+        format!(
+            r#"{{"openai-codex":{{"type":"oauth","access":"{}","refresh":"r","expires":9999999999999,"accountId":"acct"}}}}"#,
+            fake_codex_token(email, plan)
+        )
+    };
+    // pi was signed in by hand; adopt that login.
+    std::fs::write(&auth, cred("me@x.co", "plus")).unwrap();
+    let out = codex_run(&h, &["adopt", "mine"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(std::fs::symlink_metadata(&auth).unwrap().file_type().is_symlink());
+
+    // A second account (as if signed in via the TUI) — seed its file + metadata.
+    let second = h.config.join("openai-codex").join("pro.auth.json");
+    std::fs::write(&second, cred("pro@x.co", "pro")).unwrap();
+    let meta_path = h.config.join("profiles.json");
+    let mut meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+    meta["openaiCodex"]["profiles"].as_array_mut().unwrap().push(serde_json::json!({"name":"pro","email":"pro@x.co"}));
+    std::fs::write(&meta_path, meta.to_string()).unwrap();
+
+    let list = codex_run(&h, &["list", "--json"]);
+    let items: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(items[0]["name"], "mine");
+    assert_eq!(items[0]["active"], true);
+    assert_eq!(items[0]["plan"], "Plus");
+    assert_eq!(items[1]["email"], "pro@x.co");
+
+    let sw = codex_run(&h, &["switch", "pro"]);
+    assert!(sw.status.success(), "{}", String::from_utf8_lossy(&sw.stderr));
+    assert_eq!(std::fs::read_link(&auth).unwrap(), second);
+    assert_eq!(stdout(&codex_run(&h, &["current"])).trim(), "pro (pro@x.co · Pro)");
+
+    // Aliases resolve to the same command group; Claude listing is unaffected.
+    let alias = Command::new(env!("CARGO_BIN_EXE_accts-switcher"))
+        .args(["chatgpt", "current"])
+        .env("ACCTS_SWITCHER_HOME", &h.home)
+        .env("ACCTS_SWITCHER_CONFIG_DIR", &h.config)
+        .env_remove("PI_CODING_AGENT_DIR")
+        .output()
+        .unwrap();
+    assert!(stdout(&alias).starts_with("pro"));
+    let claude: serde_json::Value = serde_json::from_slice(&h.run(&["list", "--json"]).stdout).unwrap();
+    assert_eq!(claude.as_array().map(|a| a.len()), Some(0));
+
+    let rn = codex_run(&h, &["rename", "pro", "big"]);
+    assert!(rn.status.success());
+    assert_eq!(std::fs::read_link(&auth).unwrap(), h.config.join("openai-codex").join("big.auth.json"));
+}

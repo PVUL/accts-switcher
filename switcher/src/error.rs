@@ -27,6 +27,9 @@ pub enum Error {
     #[error("{0} is already managed as a profile")]
     PathAlreadyManaged(String),
 
+    #[error("{0}")]
+    Codex(String),
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 

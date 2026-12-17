@@ -17,6 +17,9 @@ use crate::paths::Paths;
 use crate::profile::{validate_name, Profile};
 use crate::symlink;
 
+mod codex;
+pub use codex::{fresh_credential_at, LoginOutcome};
+
 pub struct Manager {
     paths: Paths,
     meta: Metadata,
@@ -31,7 +34,10 @@ impl Manager {
         if meta.active != active {
             meta.active = active;
         }
-        Ok(Self { paths, meta })
+        let mut mgr = Self { paths, meta };
+        // Same rule for ChatGPT: pi's auth.json symlink wins over the cache.
+        mgr.meta.codex.active = mgr.codex_active_from_link();
+        Ok(mgr)
     }
 
     pub fn paths(&self) -> &Paths {
@@ -116,6 +122,7 @@ impl Manager {
                     None
                 };
                 Profile {
+                    provider: crate::profile::Provider::Claude,
                     name: m.name.clone(),
                     email: account.email.clone().or_else(|| m.email.clone()),
                     expected_email: m.email.clone(),

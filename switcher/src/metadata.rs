@@ -25,6 +25,47 @@ pub struct ProfileMeta {
     pub email: Option<String>,
 }
 
+/// A ChatGPT (pi `openai-codex`) account. Its auth file lives at a derived
+/// path (`<config_dir>/openai-codex/<name>.auth.json`), so only the name and
+/// the bound identity are stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexProfileMeta {
+    pub name: String,
+    /// Bound account email, set at first sign-in and never silently rebound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+/// The ChatGPT accounts section. Kept under its own key so readers that only
+/// know Claude profiles (older binaries, trzq's collector) ignore it rather
+/// than mistaking ChatGPT accounts for Claude config dirs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexMeta {
+    /// Cached active name. pi's auth.json symlink remains authoritative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
+    #[serde(default)]
+    pub profiles: Vec<CodexProfileMeta>,
+}
+
+impl CodexMeta {
+    pub fn is_empty(&self) -> bool {
+        self.active.is_none() && self.profiles.is_empty()
+    }
+
+    pub fn find(&self, name: &str) -> Option<&CodexProfileMeta> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+
+    pub fn find_mut(&mut self, name: &str) -> Option<&mut CodexProfileMeta> {
+        self.profiles.iter_mut().find(|p| p.name == name)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+}
+
 /// Top-level document written to disk.
 /// User-adjustable settings, persisted alongside the profiles so they survive
 /// across sessions. The polling interval can be hand-edited in the file.
@@ -73,6 +114,9 @@ pub struct Metadata {
     /// Last usage snapshot, reused while still within the poll interval.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "usageCache")]
     pub usage_cache: Option<UsageCache>,
+    /// ChatGPT accounts for pi's openai-codex provider.
+    #[serde(default, skip_serializing_if = "CodexMeta::is_empty", rename = "openaiCodex")]
+    pub codex: CodexMeta,
 }
 
 impl Metadata {
@@ -143,6 +187,10 @@ mod tests {
                 compact: false,
             },
             usage_cache: None,
+            codex: CodexMeta {
+                active: Some("plus".into()),
+                profiles: vec![CodexProfileMeta { name: "plus".into(), email: Some("a@b.co".into()) }],
+            },
         };
         meta.save(&path).unwrap();
         let reloaded = Metadata::load(&path).unwrap();

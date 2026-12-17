@@ -90,6 +90,15 @@ pub enum Command {
     /// the `accts-switcher` command (and its aliases) so that, after every switch, it re-resolves
     /// and re-exports CLAUDE_CONFIG_DIR in the CURRENT shell.
     Shellenv,
+    /// Manage ChatGPT accounts for pi's openai-codex provider.
+    ///
+    /// Each account is its own pi auth file; switching re-points
+    /// ~/.pi/agent/auth.json at it, and running pi sessions follow immediately.
+    #[command(visible_aliases = ["chatgpt", "openai"])]
+    Codex {
+        #[command(subcommand)]
+        command: CodexCommand,
+    },
     /// Diagnose and repair your setup: adopt existing Claude dirs, activate a
     /// profile, and check sign-in + usage. Applies safe fixes automatically and
     /// guides the rest. Also runs on launch when setup looks incomplete.
@@ -97,5 +106,53 @@ pub enum Command {
         /// Apply all suggested fixes without prompting.
         #[arg(long, short = 'y')]
         yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CodexCommand {
+    /// List ChatGPT accounts.
+    List {
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the active ChatGPT account.
+    Current,
+    /// Switch the ChatGPT account pi uses.
+    Switch {
+        /// Account name.
+        name: String,
+    },
+    /// Sign a ChatGPT account in (creating it if new). Re-run to sign back in.
+    Login {
+        /// Account name.
+        name: String,
+        /// Use the device-code flow (default over SSH / without a display).
+        #[arg(long, conflicts_with = "browser")]
+        device: bool,
+        /// Use the browser flow with a localhost callback.
+        #[arg(long)]
+        browser: bool,
+    },
+    /// Adopt pi's current (non-symlink) auth.json as an account, in place.
+    Adopt {
+        /// Account name.
+        name: String,
+    },
+    /// Rename a ChatGPT account.
+    Rename { old: String, new: String },
+    /// Stop managing a ChatGPT account.
+    Remove {
+        name: String,
+        /// Also delete its auth file (signs it out of this machine).
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Show ChatGPT usage limits (queries chatgpt.com).
+    Usage {
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
     },
 }

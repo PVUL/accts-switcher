@@ -36,6 +36,24 @@ pub struct Window {
     pub utilization: f64,
     #[serde(rename = "resetsAt")]
     pub resets_at: Option<DateTime<Utc>>,
+    /// Window length, when the provider reports it (ChatGPT does; Claude's
+    /// windows are fixed at 5h/7d). Drives the row label, e.g. a free ChatGPT
+    /// plan's 30-day window reads "30d" instead of a misleading "7d".
+    #[serde(default, rename = "windowSecs", skip_serializing_if = "Option::is_none")]
+    pub window_secs: Option<i64>,
+}
+
+impl Window {
+    /// Short label for the window ("5h", "7d", "30d"), or `default` when the
+    /// length isn't known.
+    pub fn label(&self, default: &str) -> String {
+        match self.window_secs {
+            Some(s) if s > 0 && s % 86_400 == 0 => format!("{}d", s / 86_400),
+            Some(s) if s > 0 && s % 3_600 == 0 => format!("{}h", s / 3_600),
+            Some(s) if s > 0 => format!("{}m", s / 60),
+            _ => default.to_string(),
+        }
+    }
 }
 
 /// Usage limits for an account.
@@ -395,6 +413,7 @@ fn parse_usage(body: &[u8]) -> Option<Usage> {
 impl From<RawWindow> for Window {
     fn from(raw: RawWindow) -> Self {
         Window {
+            window_secs: None,
             utilization: raw.utilization,
             resets_at: raw
                 .resets_at
@@ -468,8 +487,8 @@ mod tests {
         let future = Some(Utc::now() + Duration::hours(1));
         let past = Some(Utc::now() - Duration::hours(1));
         let kept = Usage {
-            five_hour: Some(Window { utilization: 40.0, resets_at: past }),
-            seven_day: Some(Window { utilization: 60.0, resets_at: future }),
+            five_hour: Some(Window { utilization: 40.0, resets_at: past, window_secs: None }),
+            seven_day: Some(Window { utilization: 60.0, resets_at: future, window_secs: None }),
             seven_day_opus: None,
         }
         .keep_unexpired()
@@ -479,7 +498,7 @@ mod tests {
 
         // Everything expired ⇒ nothing to show.
         let gone = Usage {
-            five_hour: Some(Window { utilization: 1.0, resets_at: past }),
+            five_hour: Some(Window { utilization: 1.0, resets_at: past, window_secs: None }),
             seven_day: None,
             seven_day_opus: None,
         }

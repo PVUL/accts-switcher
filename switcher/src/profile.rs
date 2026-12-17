@@ -6,10 +6,39 @@ use chrono::{DateTime, Utc};
 
 use crate::error::{Error, Result};
 
+/// Which subscription a profile belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Provider {
+    /// A Claude Code config dir, selected by the `~/.claude-switcher` symlink.
+    #[default]
+    Claude,
+    /// A ChatGPT account for pi's `openai-codex` provider, selected by the
+    /// `~/.pi/agent/auth.json` symlink.
+    Codex,
+}
+
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude",
+            Provider::Codex => crate::codex::PROVIDER_LABEL,
+        }
+    }
+
+    /// Machine id used in JSON output and usage-cache keys.
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Codex => crate::codex::PROVIDER_ID,
+        }
+    }
+}
+
 /// A profile as presented to the user: metadata merged with what we can detect
 /// live from disk (existence, authentication, email, active flag).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
+    pub provider: Provider,
     pub name: String,
     /// Absolute, tilde-expanded path.
     pub path: PathBuf,
@@ -31,6 +60,13 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Unique across providers — names are per-provider, so a Claude `work`
+    /// and a ChatGPT `work` can coexist. Claude keeps the bare name so existing
+    /// usage-cache entries stay valid.
+    pub fn key(&self) -> String {
+        profile_key(self.provider, &self.name)
+    }
+
     /// The parenthetical identity shown after the name: "email · Plan".
     pub fn identity(&self) -> Option<String> {
         match (&self.email, &self.plan) {
@@ -51,6 +87,14 @@ impl Profile {
             (Some(cur), Some(exp)) if cur != exp => Some((cur, exp)),
             _ => None,
         }
+    }
+}
+
+/// See [`Profile::key`].
+pub fn profile_key(provider: Provider, name: &str) -> String {
+    match provider {
+        Provider::Claude => name.to_string(),
+        Provider::Codex => format!("{}/{name}", provider.id()),
     }
 }
 

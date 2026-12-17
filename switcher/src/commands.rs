@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 
 use std::path::PathBuf;
 
-use crate::cli::Command;
+use crate::cli::{CodexCommand, Command};
 use crate::error::Result;
 use crate::manager::Manager;
 use crate::paths::ACTIVE_LINK;
@@ -55,6 +55,7 @@ pub fn run(cmd: Command, mgr: &mut Manager) -> Result<()> {
         Command::Env => print_env(mgr),
         Command::Shellenv => print!("{}", shellenv_script()),
         Command::Doctor { yes } => crate::doctor::run(mgr, yes)?,
+        Command::Codex { command } => codex(command, mgr)?,
     }
     Ok(())
 }
@@ -172,8 +173,12 @@ fn usage(mgr: &mut Manager, json: bool) -> Result<()> {
     // recently-used account keep showing its real reset time instead of nothing.
     let cached: std::collections::HashMap<String, crate::usage::Usage> =
         mgr.usage_cache().map(|c| c.profiles.clone()).unwrap_or_default();
-    let mut persist: std::collections::HashMap<String, crate::usage::Usage> =
-        std::collections::HashMap::new();
+    // Keep the other provider's cached entries; this command only refreshes Claude.
+    let mut persist: std::collections::HashMap<String, crate::usage::Usage> = cached
+        .iter()
+        .filter(|(k, _)| k.contains('/'))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
 
     // (profile, usage-to-show, is_cached)
     let mut rows: Vec<(Profile, Option<crate::usage::Usage>, bool)> = Vec::new();
@@ -235,6 +240,183 @@ fn usage(mgr: &mut Manager, json: bool) -> Result<()> {
     Ok(())
 }
 
+// ---- ChatGPT (pi openai-codex) ----------------------------------------------
+
+fn codex(cmd: CodexCommand, mgr: &mut Manager) -> Result<()> {
+    match cmd {
+        CodexCommand::List { json } => codex_list(mgr, json),
+        CodexCommand::Current => {
+            match mgr.codex_active() {
+                Some(p) => println!("{}", describe(&p)),
+                None => println!("(no active ChatGPT account)"),
+            }
+            Ok(())
+        }
+        CodexCommand::Switch { name } => {
+            mgr.codex_switch(&name)?;
+            println!("Switched ChatGPT to {name} — running pi sessions use it from their next request.");
+            Ok(())
+        }
+        CodexCommand::Login { name, device, browser } => {
+            let method = if device {
+                crate::codex_oauth::Method::DeviceCode
+            } else if browser {
+                crate::codex_oauth::Method::Browser
+            } else {
+                crate::codex_oauth::Method::default_for_env()
+            };
+            codex_login(mgr, &name, method)
+        }
+        CodexCommand::Adopt { name } => {
+            let p = mgr.codex_adopt(&name)?;
+            println!("Adopted pi's auth.json as '{}'{} — now active.", p.name, p.email.map(|e| format!(" ({e})")).unwrap_or_default());
+            Ok(())
+        }
+        CodexCommand::Rename { old, new } => {
+            mgr.codex_rename(&old, &new)?;
+            println!("Renamed ChatGPT account '{old}' to '{new}'.");
+            Ok(())
+        }
+        CodexCommand::Remove { name, purge } => {
+            mgr.codex_remove(&name, purge)?;
+            if purge {
+                println!("Removed ChatGPT account '{name}' and deleted its login.");
+            } else {
+                println!("Removed ChatGPT account '{name}' (its auth file was left in place).");
+            }
+            Ok(())
+        }
+        CodexCommand::Usage { json } => codex_usage(mgr, json),
+    }
+}
+
+/// Run a sign-in and store it. Shared with the TUI's post-teardown login.
+pub fn codex_login(mgr: &mut Manager, name: &str, method: crate::codex_oauth::Method) -> Result<()> {
+    crate::profile::validate_name(name)?;
+    let bound = mgr.codex_profiles().into_iter().find(|p| p.name == name).and_then(|p| p.expected_email);
+    if let Some(email) = &bound {
+        eprintln!("Signing ChatGPT account '{name}' back in — use {email}.");
+    }
+    let cred = crate::codex_oauth::login(method).map_err(crate::error::Error::Codex)?;
+    let out = mgr.codex_save_login(name, cred)?;
+    let who = out.email.as_deref().map(|e| format!(" as {e}")).unwrap_or_default();
+    let verb = if out.created { "Added" } else { "Signed in" };
+    let active = if out.activated { " (now active)" } else { "" };
+    println!("{verb} ChatGPT account '{name}'{who}{active}.");
+    if let Some((now, bound)) = out.mismatch {
+        println!("  ⚠ WRONG ACCOUNT: signed in as {now}, but '{name}' is bound to {bound}. Re-run the login as {bound}.");
+    }
+    Ok(())
+}
+
+fn codex_list(mgr: &Manager, json: bool) -> Result<()> {
+    let profiles = mgr.codex_profiles();
+    if json {
+        let items: Vec<serde_json::Value> = profiles
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "provider": p.provider.id(),
+                    "name": p.name,
+                    "path": p.raw_path,
+                    "email": p.email,
+                    "expectedEmail": p.expected_email,
+                    "emailMismatch": p.email_mismatch().is_some(),
+                    "plan": p.plan,
+                    "active": p.active,
+                    "authenticated": p.authenticated,
+                    "lastUsed": p.last_used,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&items).expect("serializable"));
+        return Ok(());
+    }
+    if profiles.is_empty() {
+        println!("No ChatGPT accounts yet. Add one with:  accts-switcher codex login <name>");
+        return Ok(());
+    }
+    for p in &profiles {
+        let marker = if p.active { "*" } else { " " };
+        let mut line = format!("{marker} {}", p.name);
+        if let Some(id) = p.identity() {
+            line.push_str(&format!(" ({id})"));
+        }
+        println!("{line}");
+        println!("      auth file:     {}", p.raw_path);
+        println!("      last used:     {}", humanize(p.last_used));
+        println!("      signed in:     {}", if p.authenticated { "yes" } else { "no" });
+        if let Some((cur, exp)) = p.email_mismatch() {
+            println!("      ⚠ WRONG ACCOUNT: signed in as {cur}, but this account is {exp}");
+        }
+    }
+    Ok(())
+}
+
+fn codex_usage(mgr: &mut Manager, json: bool) -> Result<()> {
+    let profiles = mgr.codex_profiles();
+    if profiles.is_empty() {
+        println!("No ChatGPT accounts yet.");
+        return Ok(());
+    }
+    let cached: std::collections::HashMap<String, crate::usage::Usage> =
+        mgr.usage_cache().map(|c| c.profiles.clone()).unwrap_or_default();
+    // Keep Claude's cached entries; this command only refreshes ChatGPT.
+    let mut persist: std::collections::HashMap<String, crate::usage::Usage> = cached
+        .iter()
+        .filter(|(k, _)| !k.starts_with("openai-codex/"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut rows = Vec::new();
+    for p in &profiles {
+        let live = mgr.codex_fresh_credential(&p.name).and_then(|c| crate::codex::fetch_usage(&c));
+        let (usage, is_cached) = match live {
+            Some(u) => (Some(u), false),
+            None => (cached.get(&p.key()).cloned().and_then(|u| u.keep_unexpired()), true),
+        };
+        if let Some(u) = &usage {
+            persist.insert(p.key(), u.clone());
+        }
+        rows.push((p.clone(), usage, is_cached));
+    }
+    let _ = mgr.save_usage_cache(crate::usage::UsageCache {
+        fetched_at: Utc::now(),
+        profiles: persist,
+    });
+    if json {
+        let items: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(p, u, c)| {
+                let mut v = usage_json(p, u.as_ref(), *c);
+                v["provider"] = serde_json::json!(p.provider.id());
+                v
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&items).expect("serializable"));
+        return Ok(());
+    }
+    for (p, usage, is_cached) in &rows {
+        let marker = if p.active { "*" } else { " " };
+        let mut header = format!("{marker} {}", p.name);
+        if let Some(id) = p.identity() {
+            header.push_str(&format!(" ({id})"));
+        }
+        println!("{header}");
+        match usage {
+            Some(u) => {
+                if *is_cached {
+                    println!("      (cached — not queried just now; valid until reset)");
+                }
+                for w in [u.five_hour.as_ref(), u.seven_day.as_ref()].into_iter().flatten() {
+                    print_window(&w.label("?"), Some(w));
+                }
+            }
+            None => println!("      usage:  unavailable (not signed in, sign-in expired, or offline)"),
+        }
+    }
+    Ok(())
+}
+
 fn print_window(label: &str, window: Option<&crate::usage::Window>) {
     // A window we couldn't fetch is treated as freshly reset (0%) rather than
     // "n/a" — a missing window means no usage on record.
@@ -260,6 +442,7 @@ fn usage_json(p: &Profile, usage: Option<&crate::usage::Usage>, cached: bool) ->
             serde_json::json!({
                 "utilization": w.utilization,
                 "resetsAt": w.resets_at,
+                "windowSecs": w.window_secs,
             })
         })
     };

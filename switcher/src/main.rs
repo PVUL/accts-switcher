@@ -1,10 +1,13 @@
 //! accts-switcher — switch between multiple isolated AI subscription accounts.
 
 mod cli;
+mod codex;
+mod codex_oauth;
 mod commands;
 mod detect;
 mod doctor;
 mod error;
+mod http;
 mod manager;
 mod metadata;
 mod paths;
