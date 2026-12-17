@@ -88,7 +88,7 @@ fn header_titles(app: &App) -> (Line<'static>, Line<'static>) {
     // unnoticed while everything reported "synced".
     let left = Line::from(vec![
         Span::styled(
-            " Claude Switcher ",
+            " Accts Switcher ",
             Style::default().fg(HEADER).add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!("{} ", crate::VERSION), secondary()),
@@ -520,7 +520,7 @@ mod tests {
 
         // The header rides the list block's top border (row 0), not a separate
         // title bar, so we don't spend two extra lines on it.
-        assert!(rows[0].contains("Claude Switcher"), "app name on the top border");
+        assert!(rows[0].contains("Accts Switcher"), "app name on the top border");
         assert!(rows[0].contains("auto-refresh"), "toggle on the top border");
         // The old dedicated " Accounts " title is gone.
         assert!(!rows.iter().any(|r| r.contains("Accounts")), "no Accounts title");

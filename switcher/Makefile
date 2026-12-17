@@ -1,4 +1,4 @@
-# Makefile — build and install claude-switcher + the claude-switcher-exec wrapper.
+# Makefile — build and install accts-switcher + the claude-switcher-exec wrapper.
 #
 # Usage:
 #   make install                    # install to ~/.local/bin + reclaim the build cache
@@ -23,7 +23,7 @@ build:
 		echo "error: cargo (Rust) is required. Install from https://rustup.rs" >&2; \
 		exit 1; \
 	}
-	@echo "==> Building claude-switcher (release)"
+	@echo "==> Building accts-switcher (release)"
 	@cargo build --release
 
 # Install the standalone binary + wrapper, leaving the build cache in place —
@@ -31,13 +31,16 @@ build:
 install-keep: build
 	@echo "==> Installing to $(BIN_DIR)"
 	@mkdir -p "$(BIN_DIR)"
-	@install -m 0755 "$(REPO_DIR)/target/release/claude-switcher" "$(BIN_DIR)/claude-switcher"
+	@# A previous install left claude-switcher as a real file; ln -sf replaces it.
+	@install -m 0755 "$(REPO_DIR)/target/release/accts-switcher" "$(BIN_DIR)/accts-switcher"
 	@install -m 0755 "$(REPO_DIR)/scripts/claude-switcher-exec" "$(BIN_DIR)/claude-switcher-exec"
-	@ln -sf "claude-switcher" "$(BIN_DIR)/csw"
+	@ln -sf "accts-switcher" "$(BIN_DIR)/claude-switcher"
+	@ln -sf "accts-switcher" "$(BIN_DIR)/csw"
 	@echo
 	@echo "Installed:"
-	@echo "  $(BIN_DIR)/claude-switcher"
-	@echo "  $(BIN_DIR)/csw -> claude-switcher"
+	@echo "  $(BIN_DIR)/accts-switcher"
+	@echo "  $(BIN_DIR)/claude-switcher -> accts-switcher   (legacy name)"
+	@echo "  $(BIN_DIR)/csw -> accts-switcher"
 	@echo "  $(BIN_DIR)/claude-switcher-exec"
 	@echo
 	@case ":$(PATH):" in \
@@ -49,9 +52,9 @@ install-keep: build
 	@echo "Next steps"
 	@echo "----------"
 	@echo "1. Add your accounts (each is a full, isolated Claude config dir):"
-	@echo "     claude-switcher add work"
-	@echo "     claude-switcher add personal"
-	@echo "   Sign in to each by running \`claude-switcher switch <name>\` then \`claude\`."
+	@echo "     accts-switcher add work"
+	@echo "     accts-switcher add personal"
+	@echo "   Sign in to each by running \`accts-switcher switch <name>\` then \`claude\`."
 	@echo
 	@echo "2. Point the Claude CLI at the active profile by adding this to your shell"
 	@echo "   profile (this is what makes a plain \`claude\` follow your switches):"
@@ -60,8 +63,8 @@ install-keep: build
 	@echo "   at the installed \`claude-switcher-exec\` instead."
 	@echo
 	@echo "3. Switch anytime:"
-	@echo "     claude-switcher            # interactive TUI"
-	@echo "     claude-switcher switch work"
+	@echo "     accts-switcher            # interactive TUI"
+	@echo "     accts-switcher switch work"
 
 # Default install = install-keep + slim. You install to *use* the tool, not to
 # iterate: the standalone binary in $(BIN_DIR) doesn't need target/, and leaving
@@ -84,5 +87,5 @@ install-slim: install
 
 uninstall:
 	@echo "==> Removing from $(BIN_DIR)"
-	@rm -f "$(BIN_DIR)/claude-switcher" "$(BIN_DIR)/csw" "$(BIN_DIR)/claude-switcher-exec"
-	@echo "Removed claude-switcher, csw and claude-switcher-exec"
+	@rm -f "$(BIN_DIR)/accts-switcher" "$(BIN_DIR)/claude-switcher" "$(BIN_DIR)/csw" "$(BIN_DIR)/claude-switcher-exec"
+	@echo "Removed accts-switcher, claude-switcher, csw and claude-switcher-exec"

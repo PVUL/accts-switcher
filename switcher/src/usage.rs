@@ -12,7 +12,7 @@
 //!     `Claude Code-credentials-<first 8 hex of sha256(abs config dir)>`. The
 //!     bare, unsuffixed `Claude Code-credentials` slot is used only when Claude
 //!     runs with no CLAUDE_CONFIG_DIR at all — so even `~/.claude` uses the
-//!     hashed slot when launched through claude-switcher, which always sets it.
+//!     hashed slot when launched through accts-switcher, which always sets it.
 //!   * Usage is a GET to `https://api.anthropic.com/api/oauth/usage` with the
 //!     token as a bearer and the `anthropic-beta: oauth-2025-04-20` header.
 
@@ -141,7 +141,7 @@ fn access_token(profile_path: &Path, home: &Path, active_link: Option<&Path>) ->
     }
     // macOS Keychain: the account-specific slot(s) keyed by a hash of the
     // profile's own directory — what Claude Code uses whenever it is launched
-    // with CLAUDE_CONFIG_DIR set, as claude-switcher always does (including for
+    // with CLAUDE_CONFIG_DIR set, as accts-switcher always does (including for
     // ~/.claude, which is why we do NOT read the plain slot here).
     #[cfg(target_os = "macos")]
     for service in own_keychain_services(profile_path) {
@@ -203,7 +203,7 @@ pub enum EnvToken {
     Usable,
     /// Present but rejected for lacking the `user:profile` scope — a coding-only
     /// `claude setup-token`. It can drive Claude Code but not usage/profile, so
-    /// claude-switcher's usage + "authenticated" display need a real login.
+    /// accts-switcher's usage + "authenticated" display need a real login.
     ScopeLimited,
     /// Present but unusable for another reason (expired token, network error).
     Unusable,

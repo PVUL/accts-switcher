@@ -1,18 +1,18 @@
 [package]
-name = "claude-switcher"
+name = "accts-switcher"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.74"
-description = "Switch between multiple isolated Claude Code accounts using a single atomic symlink."
+description = "Switch between multiple isolated AI subscription accounts (Claude Code, ChatGPT via pi) using atomic symlinks."
 authors = ["Paul Yun <paul.a.yun@gmail.com>"]
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/PVUL/claude-switcher"
-keywords = ["claude", "cli", "profile", "tui", "symlink"]
+keywords = ["claude", "chatgpt", "cli", "profile", "tui"]
 categories = ["command-line-utilities"]
 
 [[bin]]
-name = "claude-switcher"
+name = "accts-switcher"
 path = "src/main.rs"
 
 [dependencies]

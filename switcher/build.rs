@@ -5,15 +5,16 @@
 //! (and made trzq's "synced" misleading: source pulled but the binary stale).
 //!
 //! Resolution order, most-authoritative first:
-//!   1. `CLAUDE_SWITCHER_VERSION` env — how nix/CI stamp the pinned release tag,
-//!      since those builds see a source tarball with no git history.
+//!   1. `ACCTS_SWITCHER_VERSION` env (or the pre-rename `CLAUDE_SWITCHER_VERSION`,
+//!      which the box's nix still passes) — how nix/CI stamp the pinned release
+//!      tag, since those builds see a source tarball with no git history.
 //!   2. `../scripts/version` — the everyday `make install` path. That script is
 //!      the one place the format lives (`vYYYY.MM.DD.N`, plus `+<n>.<sha>` past
 //!      a tag), and trzq runs the *same* script for its build-freshness target,
 //!      so the baked-in string and the target can't drift.
 //!   3. the crate version — last resort in a bare tarball with neither.
 //!
-//! Exposed to the crate as `env!("CLAUDE_SWITCHER_VERSION_STR")` via rustc-env.
+//! Exposed to the crate as `env!("ACCTS_SWITCHER_VERSION_STR")` via rustc-env.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -22,18 +23,21 @@ fn main() {
     // Re-stamp when the override changes, the git position moves, or the script
     // that defines the format changes. Best-effort: these paths are absent in a
     // tarball build, which harmlessly does nothing.
+    println!("cargo:rerun-if-env-changed=ACCTS_SWITCHER_VERSION");
     println!("cargo:rerun-if-env-changed=CLAUDE_SWITCHER_VERSION");
     for p in [".git/HEAD", "../.git/HEAD", "../.git/refs/tags", "../scripts/version"] {
         println!("cargo:rerun-if-changed={p}");
     }
-    println!("cargo:rustc-env=CLAUDE_SWITCHER_VERSION_STR={}", resolve_version());
+    println!("cargo:rustc-env=ACCTS_SWITCHER_VERSION_STR={}", resolve_version());
 }
 
 fn resolve_version() -> String {
-    if let Ok(v) = std::env::var("CLAUDE_SWITCHER_VERSION") {
-        let v = v.trim();
-        if !v.is_empty() {
-            return v.to_string();
+    for var in ["ACCTS_SWITCHER_VERSION", "CLAUDE_SWITCHER_VERSION"] {
+        if let Ok(v) = std::env::var(var) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return v.to_string();
+            }
         }
     }
     if let Some(v) = repo_version() {

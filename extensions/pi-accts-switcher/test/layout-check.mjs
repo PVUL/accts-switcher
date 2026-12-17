@@ -38,7 +38,7 @@ const resetsAt=new Date(Date.now()+(3*3600+30*60)*1000+500).toISOString();
 const snap={name:"paul-nhost",utilization:13,resetsAt};
 let fail=0;
 const r=formatReset(resetsAt); if(!/^3h (29|30)m$/.test(r)){fail++;console.log("formatReset FAIL",r);} else console.log("formatReset OK:",r);
-const pwd="~/repos/claude-switcher (main)";
+const pwd="~/repos/accts-switcher (main)";
 for(const w of [120,100,80,60,45,35,25,15,10,5]){
   const line=row1(pwd,snap,w),vw=visibleWidth(line),ok=vw<=w; if(!ok)fail++;
   console.log(`w=${String(w).padStart(3)} vw=${String(vw).padStart(3)} ${ok?"OK  ":"OVER"} | ${line}`);

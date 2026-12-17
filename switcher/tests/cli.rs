@@ -1,4 +1,4 @@
-//! End-to-end tests that run the compiled `claude-switcher` binary against an
+//! End-to-end tests that run the compiled `accts-switcher` binary against an
 //! isolated fake `$HOME`, exercising the real symlink + metadata behaviour.
 
 use std::path::{Path, PathBuf};
@@ -26,12 +26,12 @@ impl Harness {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_claude-switcher"))
+        Command::new(env!("CARGO_BIN_EXE_accts-switcher"))
             .args(args)
-            .env("CLAUDE_SWITCHER_HOME", &self.home)
-            .env("CLAUDE_SWITCHER_CONFIG_DIR", &self.config)
+            .env("ACCTS_SWITCHER_HOME", &self.home)
+            .env("ACCTS_SWITCHER_CONFIG_DIR", &self.config)
             .output()
-            .expect("failed to run claude-switcher")
+            .expect("failed to run accts-switcher")
     }
 
     fn active_link(&self) -> PathBuf {
@@ -284,6 +284,53 @@ fn symlink_is_source_of_truth_after_external_change() {
     let link = h.active_link();
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(h.home.join(".claude-personal"), &link).unwrap();
-    // claude-switcher should report the profile the symlink points at, not its cache.
+    // accts-switcher should report the profile the symlink points at, not its cache.
     assert_eq!(stdout(&h.run(&["current"])).trim(), "personal");
+}
+
+#[test]
+fn legacy_env_names_are_still_honored() {
+    // Pre-rename setups export CLAUDE_SWITCHER_HOME / _CONFIG_DIR; they must
+    // keep steering the binary after the accts-switcher rename.
+    let h = Harness::new();
+    let out = Command::new(env!("CARGO_BIN_EXE_accts-switcher"))
+        .args(["add", "work"])
+        .env_remove("ACCTS_SWITCHER_HOME")
+        .env_remove("ACCTS_SWITCHER_CONFIG_DIR")
+        .env("CLAUDE_SWITCHER_HOME", &h.home)
+        .env("CLAUDE_SWITCHER_CONFIG_DIR", &h.config)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(h.link_target(), Some(h.home.join(".claude-work")));
+    assert!(h.config.join("profiles.json").is_file());
+}
+
+#[test]
+fn legacy_config_dir_is_migrated_with_a_back_compat_link() {
+    // No config override: the binary derives <home>/.config/accts-switcher and
+    // must carry an existing <home>/.config/claude-switcher over.
+    let h = Harness::new();
+    let legacy = h.home.join(".config").join("claude-switcher");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(
+        legacy.join("profiles.json"),
+        r#"{"profiles":[{"name":"work","path":"~/.claude-work"}]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(h.home.join(".claude-work")).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_accts-switcher"))
+        .args(["list"])
+        .env("ACCTS_SWITCHER_HOME", &h.home)
+        .env_remove("ACCTS_SWITCHER_CONFIG_DIR")
+        .env_remove("CLAUDE_SWITCHER_CONFIG_DIR")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout(&out).contains("work"), "profiles carried over: {}", stdout(&out));
+
+    let new = h.home.join(".config").join("accts-switcher");
+    assert!(new.join("profiles.json").is_file());
+    assert!(legacy.is_symlink(), "legacy readers (trzq) still find profiles.json");
 }

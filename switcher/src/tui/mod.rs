@@ -21,7 +21,7 @@ use ui::{CHROME_LINES, COMPACT_ROWS_PER_PROFILE, ROWS_PER_PROFILE};
 /// Entry point from `main` when no subcommand is given.
 pub fn run(manager: &mut Manager) -> Result<()> {
     if manager.profiles().is_empty() {
-        eprintln!("No profiles yet. Add one with:  claude-switcher add <name>");
+        eprintln!("No profiles yet. Add one with:  accts-switcher add <name>");
         return Ok(());
     }
 
@@ -88,7 +88,7 @@ fn launch_claude_login(launch: &LoginLaunch, home: &std::path::Path) {
     match cmd.status() {
         Ok(_) => report_login_result(launch, home),
         Err(e) => eprintln!(
-            "claude-switcher: could not launch `claude` ({e}). Sign in yourself with:\n  \
+            "accts-switcher: could not launch `claude` ({e}). Sign in yourself with:\n  \
              CLAUDE_CONFIG_DIR={} {manual}",
             launch.dir.display()
         ),
@@ -103,16 +103,16 @@ fn report_login_result(launch: &LoginLaunch, home: &std::path::Path) {
     let account = crate::detect::inspect(&launch.dir, home);
     match (account.email.as_deref(), launch.email.as_deref()) {
         (Some(signed_in), Some(bound)) if signed_in != bound => eprintln!(
-            "claude-switcher: '{}' is signed in as {signed_in}, but it's bound to {bound}.",
+            "accts-switcher: '{}' is signed in as {signed_in}, but it's bound to {bound}.",
             launch.name
         ),
         (Some(signed_in), _) => {
-            eprintln!("claude-switcher: '{}' is signed in as {signed_in}.", launch.name)
+            eprintln!("accts-switcher: '{}' is signed in as {signed_in}.", launch.name)
         }
         (None, _) if account.authenticated => {
-            eprintln!("claude-switcher: '{}' is signed in.", launch.name)
+            eprintln!("accts-switcher: '{}' is signed in.", launch.name)
         }
-        (None, _) => eprintln!("claude-switcher: '{}' is still not signed in.", launch.name),
+        (None, _) => eprintln!("accts-switcher: '{}' is still not signed in.", launch.name),
     }
 }
 

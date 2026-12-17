@@ -1,12 +1,20 @@
-# claude-switcher
+# accts-switcher
 
 Switch between multiple isolated **Claude Code** accounts with a single atomic
 symlink — and make every tool (the `claude` CLI, Pi, `pi-claude-bridge`, any
 future wrapper) follow the active account automatically.
 
+> **Renamed from `claude-switcher`.** Everything keeps working under the old
+> names during the transition: `make install` also links `claude-switcher` (and
+> `csw`) to the new binary, `CLAUDE_SWITCHER_*` env vars are still read, and
+> `~/.config/claude-switcher` is moved to `~/.config/accts-switcher` on first run
+> with a symlink left behind. Names that are Claude-specific keep their names:
+> the `~/.claude-switcher` symlink, `claude-switcher-exec`, and
+> `CLAUDE_SWITCHER_PIN`.
+
 ```sh
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Claude Switcher        updated 3:49pm       auto-refresh: on           │
+│  Accts Switcher         updated 3:49pm       auto-refresh: on           │
 ├─ Accounts ──────────────────────────────────────────────────────────────┤
 │› ✓ work  (you@work.com · Team)                                          │
 │      5h [██████░░░░░░░░░░]  22%   resets in 3h 30m  (3:50pm)            │
@@ -28,7 +36,7 @@ future wrapper) follow the active account automatically.
 
 Claude Code isolates *everything* — credentials, settings, history, plugins,
 skills — inside the directory named by the `CLAUDE_CONFIG_DIR` environment
-variable. `claude-switcher` keeps one directory per account and flips a single symlink
+variable. `accts-switcher` keeps one directory per account and flips a single symlink
 to choose the active one:
 
 ```sh
@@ -52,8 +60,8 @@ make install PREFIX=/usr/local  # or a system prefix
 
 This installs three things:
 
-- `claude-switcher` — the manager (CLI + TUI).
-- `csw` — a short alias (symlink) for `claude-switcher`.
+- `accts-switcher` — the manager (CLI + TUI).
+- `csw` — a short alias (symlink) for `accts-switcher`.
 - `claude-switcher-exec` — a tiny wrapper that runs Claude under the active
   profile, for tools that take an executable path instead of an environment.
 
@@ -65,7 +73,7 @@ Pick whichever fits; they all read the same symlink:
 # Recommended: live shell integration. Switching accounts then takes effect in
 # the CURRENT shell — no new terminal needed (see "Switching without a new
 # terminal" below).
-eval "$(claude-switcher shellenv)"
+eval "$(accts-switcher shellenv)"
 
 # Simpler alternative: just export the variable. The plain `claude` command
 # follows the active profile, but an in-shell switch only affects shells started
@@ -78,7 +86,7 @@ export CLAUDE_CONFIG_DIR="$HOME/.claude-switcher"
 - **Pi wrapper:** launch `claude-switcher-exec` instead of `claude` (or rely on
   the exported variable above).
 
-`claude-switcher env` prints the export line; `claude-switcher shellenv` prints
+`accts-switcher env` prints the export line; `accts-switcher shellenv` prints
 the live integration.
 
 ## Switching without a new terminal
@@ -90,14 +98,14 @@ would share one token slot. That resolved path is captured once at shell start,
 which is why a plain `export` leaves already-open shells stuck on the old
 account after you switch.
 
-`claude-switcher shellenv` fixes this. It defines a wrapper function that runs
+`accts-switcher shellenv` fixes this. It defines a wrapper function that runs
 the real command, then re-resolves and re-exports `CLAUDE_CONFIG_DIR` in the
 current shell:
 
 ```sh
-eval "$(claude-switcher shellenv)"   # in ~/.zshenv, ~/.zshrc, or ~/.bashrc
+eval "$(accts-switcher shellenv)"   # in ~/.zshenv, ~/.zshrc, or ~/.bashrc
 
-claude-switcher switch work          # symlink flips AND $CLAUDE_CONFIG_DIR updates here
+accts-switcher switch work          # symlink flips AND $CLAUDE_CONFIG_DIR updates here
 claude                               # already uses the 'work' account — same terminal
 ```
 
@@ -128,7 +136,7 @@ harness can capture the active profile once at session start and export the pin
 for every child launch, so the whole conversation stays on one account.
 
 The read-only reporting commands honor the pin too: with `CLAUDE_SWITCHER_PIN`
-set to a managed profile directory, `claude-switcher current`, `list`, and
+set to a managed profile directory, `accts-switcher current`, `list`, and
 `usage` report **that** account as active rather than the global symlink target.
 So a pinned session (and anything it asks, like an agent introspecting "which
 account am I on") sees the account it actually runs on, even after the symlink
@@ -136,7 +144,7 @@ is flipped elsewhere. Switching, the TUI, and the symlink itself are unaffected
 — the pin only shifts what a pinned session *reports*, never the global state.
 
 The read-only reporting commands honor the pin too: with `CLAUDE_SWITCHER_PIN`
-set to a managed profile directory, `claude-switcher current`, `list`, and
+set to a managed profile directory, `accts-switcher current`, `list`, and
 `usage` report **that** account as active rather than the global symlink target.
 So a pinned session (and anything it asks, like an agent introspecting "which
 account am I on") sees the account it actually runs on, even after the symlink
@@ -146,31 +154,31 @@ is flipped elsewhere. Switching, the TUI, and the symlink itself are unaffected
 ## Usage
 
 ```sh
-claude-switcher                                         # open the interactive TUI
-claude-switcher adopt --scan                            # auto-import existing ~/.claude[-*] dirs as profiles
-claude-switcher adopt                                   # adopt the default ~/.claude (name "default")
-claude-switcher adopt work --path ~/.claude-work        # adopt one directory in place
-claude-switcher adopt work --activate                   # ...and make it active (single-profile mode)
-claude-switcher add work                                # create ~/.claude-work (first one becomes active)
-claude-switcher add client --path ~/work/.claude-acme   # custom directory
-claude-switcher switch work                             # re-point the symlink atomically
-claude-switcher current                                 # print the active profile (+ email)
-claude-switcher usage                                   # per-account usage limits (5-hour / 7-day)
-claude-switcher usage --json                            # machine-readable
-claude-switcher list                                    # detailed listing
-claude-switcher list --json                             # machine-readable
-claude-switcher rename work client                      # renames + moves the dir if at the default path
-claude-switcher remove client                           # unmanage (directory kept on disk)
-claude-switcher remove client --purge                   # unmanage AND delete the directory
-claude-switcher env                                     # print shell setup (static export)
-claude-switcher shellenv                                # print live shell integration (in-shell switching)
-claude-switcher doctor                                  # diagnose + repair setup (see below)
-claude-switcher doctor -y                               # ...applying all safe fixes without prompting
+accts-switcher                                         # open the interactive TUI
+accts-switcher adopt --scan                            # auto-import existing ~/.claude[-*] dirs as profiles
+accts-switcher adopt                                   # adopt the default ~/.claude (name "default")
+accts-switcher adopt work --path ~/.claude-work        # adopt one directory in place
+accts-switcher adopt work --activate                   # ...and make it active (single-profile mode)
+accts-switcher add work                                # create ~/.claude-work (first one becomes active)
+accts-switcher add client --path ~/work/.claude-acme   # custom directory
+accts-switcher switch work                             # re-point the symlink atomically
+accts-switcher current                                 # print the active profile (+ email)
+accts-switcher usage                                   # per-account usage limits (5-hour / 7-day)
+accts-switcher usage --json                            # machine-readable
+accts-switcher list                                    # detailed listing
+accts-switcher list --json                             # machine-readable
+accts-switcher rename work client                      # renames + moves the dir if at the default path
+accts-switcher remove client                           # unmanage (directory kept on disk)
+accts-switcher remove client --purge                   # unmanage AND delete the directory
+accts-switcher env                                     # print shell setup (static export)
+accts-switcher shellenv                                # print live shell integration (in-shell switching)
+accts-switcher doctor                                  # diagnose + repair setup (see below)
+accts-switcher doctor -y                               # ...applying all safe fixes without prompting
 ```
 
 ### `doctor` — set up or fix a machine
 
-`claude-switcher doctor` walks the whole setup and repairs what it safely can:
+`accts-switcher doctor` walks the whole setup and repairs what it safely can:
 it adopts the Claude config directories already on the machine, activates a
 profile (the only one, or one you pick), then checks that each profile is
 *signed in* and that the active profile's **usage** endpoint is reachable —
@@ -182,12 +190,12 @@ browser) is guided, never forced.
 It also runs **automatically on launch** (before the TUI) when setup looks
 incomplete, and stays silent when everything is healthy. Non-interactive callers
 (pipes, the pi extension's `usage --json`) never trigger it; set
-`CLAUDE_SWITCHER_NO_WIZARD=1` to opt out entirely.
+`ACCTS_SWITCHER_NO_WIZARD=1` to opt out entirely.
 
 Decline an adoption prompt and it **stays declined** — the directory is recorded
 as ignored so the wizard won't re-offer it on the next launch (useful for a bare
 `~/.claude` you never signed a real account into). You can still adopt it later
-by hand with `claude-switcher adopt <name> --path <dir>`, which clears the mark.
+by hand with `accts-switcher adopt <name> --path <dir>`, which clears the mark.
 
 A common headless case it names precisely: if `CLAUDE_CODE_OAUTH_TOKEN` is set
 to a coding-only `claude setup-token` (as on a server), Claude Code works but
@@ -201,7 +209,7 @@ instead of starting over. Nothing is copied — `adopt` registers the directory
 in place and the symlink starts pointing at it.
 
 ```sh
-claude-switcher adopt --scan   # finds ~/.claude and every ~/.claude-* directory
+accts-switcher adopt --scan   # finds ~/.claude and every ~/.claude-* directory
 ```
 
 The default `~/.claude` is a special case: its login/onboarding state lives in
@@ -211,7 +219,7 @@ profile so it works under the wrapper, add `--migrate-state` — this *copies*
 bare `claude` keeps working too:
 
 ```sh
-claude-switcher adopt --migrate-state    # adopt ~/.claude and import its login state
+accts-switcher adopt --migrate-state    # adopt ~/.claude and import its login state
 ```
 
 Other directories (like `~/.claude-work`) already keep `.claude.json` inside
@@ -225,12 +233,12 @@ and it activates the new profile and launches `claude` so you can log in
 (`Esc` skips and leaves your current account active). From the command line:
 
 ```sh
-claude-switcher add work
-claude-switcher switch work
+accts-switcher add work
+accts-switcher switch work
 claude                        # follows the active profile via CLAUDE_CONFIG_DIR
 ```
 
-Once signed in, `claude-switcher` reads the account email from the profile's
+Once signed in, `accts-switcher` reads the account email from the profile's
 `.claude.json` and shows it in parentheses.
 
 ### Re-signing in an account
@@ -295,7 +303,7 @@ land exactly at the interval mark (a 4-minute-old snapshot refreshes in 1
 minute for a 5-minute poll).
 
 Auto-refresh polls every 5 minutes by default; change `pollIntervalSecs` in
-`~/.config/claude-switcher/profiles.json`:
+`~/.config/accts-switcher/profiles.json`:
 
 ```json
 "settings": { "autoRefresh": true, "pollIntervalSecs": 300, "compactView": false }
@@ -303,12 +311,12 @@ Auto-refresh polls every 5 minutes by default; change `pollIntervalSecs` in
 
 The list is ordered active-first, then by most-recent usage. That order is
 fixed when the TUI opens and stays put while you navigate — switching moves the
-✓ but never reshuffles the rows out from under you. (`claude-switcher list`
+✓ but never reshuffles the rows out from under you. (`accts-switcher list`
 re-sorts on each run.)
 
 ## Usage limits
 
-`claude-switcher usage` shows how much of each account's rate limits you've
+`accts-switcher usage` shows how much of each account's rate limits you've
 consumed, and the TUI displays the same per row (fetched in the background, so
 the UI opens instantly):
 
@@ -336,11 +344,11 @@ token is missing, expired, or you're offline, usage simply shows as
 ## How it works
 
 - **Symlink is authoritative.** The active profile is always determined by
-  reading `~/.claude-switcher`. On startup `claude-switcher` reconciles its metadata
+  reading `~/.claude-switcher`. On startup `accts-switcher` reconciles its metadata
   cache with the symlink, so external changes are respected.
 - **Atomic switching.** A new symlink is created at a temp path and `rename(2)`d
   over the old one — an all-or-nothing swap, never a half state.
-- **Metadata is UI-only.** `~/.config/claude-switcher/profiles.json` stores display
+- **Metadata is UI-only.** `~/.config/accts-switcher/profiles.json` stores display
   order and cached emails. It never decides what's active.
 - **Last-used reflects real usage.** It's derived from the mtime of the files
   Claude writes when a profile is actually used (`.claude.json`, `history.jsonl`,
@@ -372,17 +380,19 @@ reopened within the poll interval.
 
 Override locations (handy for testing or non-standard setups):
 
-- `CLAUDE_SWITCHER_HOME` — where profile dirs and the symlink live (default `$HOME`).
-- `CLAUDE_SWITCHER_CONFIG_DIR` — where `profiles.json` lives (default
-  `~/.config/claude-switcher`).
+- `ACCTS_SWITCHER_HOME` — where profile dirs and the symlink live (default `$HOME`).
+- `ACCTS_SWITCHER_CONFIG_DIR` — where `profiles.json` lives (default
+  `~/.config/accts-switcher`).
+
+The pre-rename `CLAUDE_SWITCHER_*` names still work as fallbacks.
 
 ## Pi extensions
 
 This repo is a small monorepo: the Rust app lives at the root, plus two
 [pi](https://github.com/badlogic/pi-mono) extensions.
 
-[`pi-extension/`](pi-extension) holds **pi-claude-switcher** — surfaces the
-active account + usage in pi's footer, adds a `/claude-switcher [account]`
+[`pi-extension/`](pi-extension) holds **pi-accts-switcher** — surfaces the
+active account + usage in pi's footer, adds a `/accts-switcher [account]`
 command to change accounts without leaving your session, and pins each session
 to one account (via `CLAUDE_SWITCHER_PIN`) so the bridge doesn't scatter its
 underlying Claude Code sessions across profiles. See
@@ -390,7 +400,7 @@ underlying Claude Code sessions across profiles. See
 
 ```sh
 pi install ./pi-extension      # from a checkout
-# or, once published:  pi install npm:pi-claude-switcher
+# or, once published:  pi install npm:pi-accts-switcher
 ```
 
 [`pi-session-sync/`](pi-session-sync) holds **pi-session-sync** — keeps pi's
@@ -432,7 +442,7 @@ Releases are CalVer tags — `vYYYY.MM.DD.N` (`N` = the Nth release that day).
 The running build always says which one it came from:
 
 ```sh
-claude-switcher --version
+accts-switcher --version
 #   v2026.07.19.1             built at the release
 #   v2026.07.19.1+3.a3bbb92   3 commits past it, at a3bbb92
 ```

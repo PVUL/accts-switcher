@@ -132,7 +132,7 @@ fn list(mgr: &Manager, json: bool) -> Result<()> {
         return Ok(());
     }
     if profiles.is_empty() {
-        println!("No profiles yet. Add one with:  claude-switcher add <name>");
+        println!("No profiles yet. Add one with:  accts-switcher add <name>");
         return Ok(());
     }
     for p in &profiles {
@@ -291,39 +291,54 @@ fn describe(p: &Profile) -> String {
 
 fn print_env(mgr: &Manager) {
     let link = mgr.paths().active_link();
-    println!("# Add this to your shell profile so every tool follows claude-switcher:");
+    println!("# Add this to your shell profile so every tool follows accts-switcher:");
     println!("export CLAUDE_CONFIG_DIR=\"$HOME/{ACTIVE_LINK}\"");
     println!("# For live switching without a new terminal, use `shellenv` instead:");
-    println!("#   eval \"$(claude-switcher shellenv)\"");
+    println!("#   eval \"$(accts-switcher shellenv)\"");
     let _ = link; // link already reflected via ACTIVE_LINK relative to $HOME
 }
 
 /// Shell integration that keeps CLAUDE_CONFIG_DIR in sync with the active
-/// symlink for the *current* shell, so `claude-switcher switch` (or a switch
+/// symlink for the *current* shell, so `accts-switcher switch` (or a switch
 /// made inside the TUI) takes effect without opening a new terminal.
 ///
 /// We export the RESOLVED symlink target rather than the symlink path itself:
 /// macOS Claude Code keys its Keychain OAuth token by a hash of the literal
 /// CLAUDE_CONFIG_DIR string, so the unresolved path would make every profile
 /// share one token slot. A wrapper function shadows the binary and re-resolves
-/// after each invocation; `command claude-switcher` calls the real executable.
+/// after each invocation; `command <name>` calls the real executable.
+///
+/// Both the new name and the pre-rename `claude-switcher` alias are wrapped, so
+/// existing rc files and muscle memory keep re-syncing. (`csw` is deliberately
+/// not wrapped: users commonly define it as a shell alias, and zsh refuses to
+/// define a function under an existing alias name. An alias to either wrapped
+/// name goes through the wrapper anyway.)
 fn shellenv_script() -> String {
-    format!(
-        r#"# claude-switcher shell integration.
-# Add to your shell profile:  eval "$(claude-switcher shellenv)"
-__claude_switcher_sync() {{
+    let mut out = format!(
+        r#"# accts-switcher shell integration.
+# Add to your shell profile:  eval "$(accts-switcher shellenv)"
+__accts_switcher_sync() {{
   export CLAUDE_CONFIG_DIR="$(readlink "$HOME/{ACTIVE_LINK}" 2>/dev/null || echo "$HOME/{ACTIVE_LINK}")"
 }}
-__claude_switcher_sync
-claude-switcher() {{
-  command claude-switcher "$@"
+__accts_switcher_sync
+"#
+    );
+    for name in SHELLENV_WRAPPED {
+        out.push_str(&format!(
+            r#"{name}() {{
+  command {name} "$@"
   local __cs_status=$?
-  __claude_switcher_sync
+  __accts_switcher_sync
   return $__cs_status
 }}
 "#
-    )
+        ));
+    }
+    out
 }
+
+/// Command names the shellenv wrapper shadows.
+const SHELLENV_WRAPPED: [&str; 2] = ["accts-switcher", "claude-switcher"];
 
 /// Human-friendly relative time, matching the TUI's wording.
 pub fn humanize(ts: Option<DateTime<Utc>>) -> String {
@@ -385,12 +400,15 @@ mod tests {
     fn shellenv_wraps_the_binary_and_resyncs() {
         let script = shellenv_script();
         // Shadows the binary but calls the real one to avoid recursion.
-        assert!(script.contains("claude-switcher() {"));
-        assert!(script.contains("command claude-switcher \"$@\""));
+        // Both the new name and the legacy alias are wrapped.
+        for name in SHELLENV_WRAPPED {
+            assert!(script.contains(&format!("{name}() {{")));
+            assert!(script.contains(&format!("command {name} \"$@\"")));
+        }
         // Re-exports the RESOLVED target in the current shell after each call.
         assert!(script.contains("export CLAUDE_CONFIG_DIR="));
         assert!(script.contains(&format!("readlink \"$HOME/{ACTIVE_LINK}\"")));
-        assert!(script.contains("__claude_switcher_sync"));
+        assert!(script.contains("__accts_switcher_sync"));
         // Preserves the wrapped command's exit status.
         assert!(script.contains("return $__cs_status"));
     }

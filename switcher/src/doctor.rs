@@ -1,4 +1,4 @@
-//! `claude-switcher doctor` — diagnose and repair a claude-switcher setup.
+//! `accts-switcher doctor` — diagnose and repair an accts-switcher setup.
 //!
 //! It walks the same steps a person would when setting the tool up on a new
 //! machine:
@@ -13,11 +13,11 @@
 //! forced, so the tool can never sign you out or clobber an account.
 //!
 //! It runs two ways:
-//!   * `claude-switcher doctor` always prints the full report ([`Mode::Explicit`]).
+//!   * `accts-switcher doctor` always prints the full report ([`Mode::Explicit`]).
 //!   * [`ensure_setup_on_launch`] runs it before the TUI: silent when everything
 //!     is healthy, otherwise the same wizard. Non-interactive callers (the pi
 //!     extension's `usage --json` / `list --json`, pipes) never trigger it, and
-//!     `CLAUDE_SWITCHER_NO_WIZARD=1` opts out entirely.
+//!     `ACCTS_SWITCHER_NO_WIZARD=1` (or legacy `CLAUDE_SWITCHER_NO_WIZARD`) opts out entirely.
 
 use std::io::{self, IsTerminal, Write};
 
@@ -27,7 +27,6 @@ use crate::profile::Profile;
 use crate::usage::{self, EnvToken};
 
 /// Environment variable that suppresses the automatic launch wizard.
-const NO_WIZARD_ENV: &str = "CLAUDE_SWITCHER_NO_WIZARD";
 
 const OK: &str = "\u{2713}"; // ✓
 const WARN: &str = "!";
@@ -36,16 +35,16 @@ const BAD: &str = "\u{2717}"; // ✗
 /// How `doctor` was invoked, which controls how chatty it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Explicit `claude-switcher doctor`: always print a full report.
+    /// Explicit `accts-switcher doctor`: always print a full report.
     Explicit,
     /// Auto-run before the TUI: print only when acting or when something's wrong.
     Launch,
 }
 
-/// Explicit `claude-switcher doctor`. Always prints a full report; applies safe
+/// Explicit `accts-switcher doctor`. Always prints a full report; applies safe
 /// fixes, prompting first unless `yes` is set.
 pub fn run(mgr: &mut Manager, yes: bool) -> Result<()> {
-    println!("claude-switcher doctor\n");
+    println!("accts-switcher doctor\n");
     let healthy = walk(mgr, Mode::Explicit, yes)?;
     println!();
     if healthy {
@@ -60,7 +59,7 @@ pub fn run(mgr: &mut Manager, yes: bool) -> Result<()> {
 /// incomplete and we're on a terminal, it engages the wizard. A no-op when
 /// everything is already healthy, when not on a TTY, or when opted out.
 pub fn ensure_setup_on_launch(mgr: &mut Manager) -> Result<()> {
-    if std::env::var_os(NO_WIZARD_ENV).is_some() || !io::stdout().is_terminal() {
+    if crate::paths::env_var("NO_WIZARD").is_some() || !io::stdout().is_terminal() {
         return Ok(());
     }
     // "Unless there truly are no Claude profiles here" — nothing managed and
@@ -97,7 +96,7 @@ fn walk(mgr: &mut Manager, mode: Mode, yes: bool) -> Result<bool> {
             let paths: Vec<_> = candidates.iter().map(|(_, p)| p.clone()).collect();
             if mgr.ignore_candidates(&paths).is_ok() {
                 report(OK, &format!("skipping {} (won't ask again)", names.join(", ")));
-                report(OK, "    to adopt one later: claude-switcher adopt <name> --path <dir>");
+                report(OK, "    to adopt one later: accts-switcher adopt <name> --path <dir>");
             } else {
                 report(WARN, &format!("un-adopted Claude dir(s): {}", names.join(", ")));
                 healthy = false;
@@ -181,7 +180,7 @@ fn diagnose_usage(active_name: &str) {
             report(WARN, "usage unavailable: CLAUDE_CODE_OAUTH_TOKEN is a coding-only");
             report(WARN, "    setup-token (missing the user:profile scope). It runs Claude");
             report(WARN, "    fine, but usage/sign-in display needs a real interactive login:");
-            report(WARN, &format!("    claude-switcher switch {active_name} && claude auth login"));
+            report(WARN, &format!("    accts-switcher switch {active_name} && claude auth login"));
         }
         EnvToken::Usable => {
             report(WARN, "usage unavailable for the active profile (sign in with `claude`)");
@@ -251,12 +250,12 @@ fn check_shell_integration(mgr: &Manager) {
                 report(OK, "CLAUDE_CONFIG_DIR follows the active profile");
             } else {
                 report(WARN, &format!("CLAUDE_CONFIG_DIR is set to {} (not the active profile)", set.display()));
-                report(WARN, "    consider: eval \"$(claude-switcher shellenv)\"");
+                report(WARN, "    consider: eval \"$(accts-switcher shellenv)\"");
             }
         }
         None => {
             report(WARN, "CLAUDE_CONFIG_DIR is not set — tools won't follow switches");
-            report(WARN, "    add to your shell profile: eval \"$(claude-switcher shellenv)\"");
+            report(WARN, "    add to your shell profile: eval \"$(accts-switcher shellenv)\"");
         }
     }
 }

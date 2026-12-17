@@ -1,21 +1,22 @@
 {
-  "name": "pi-claude-switcher",
+  "name": "pi-accts-switcher",
   "version": "0.1.0",
-  "description": "Pi extension for claude-switcher: shows the active Claude account + usage in the footer, switches accounts in-session with /claude-switcher, and signs accounts in with /claude-login.",
+  "description": "Pi extension for accts-switcher: shows the active account + usage in the footer, switches accounts in-session with /accts-switcher (alias /claude-switcher), and signs Claude accounts in with /claude-login.",
   "type": "module",
   "license": "MIT",
   "author": "Paul Yun",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/PVUL/claude-switcher.git",
-    "directory": "extensions/pi-claude-switcher"
+    "directory": "extensions/pi-accts-switcher"
   },
   "keywords": [
     "pi",
     "pi-extension",
     "claude",
     "claude-code",
-    "claude-switcher"
+    "chatgpt",
+    "accts-switcher"
   ],
   "files": [
     "index.ts",

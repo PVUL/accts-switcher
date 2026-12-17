@@ -1,4 +1,4 @@
-# claude-switcher monorepo — top-level tasks that fan out to each project.
+# accts-switcher monorepo — top-level tasks that fan out to each project.
 # Rust TUI in switcher/; pi extensions (TypeScript, bun workspaces) in extensions/.
 
 .DEFAULT_GOAL := help

@@ -3,10 +3,10 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "claude-switcher",
+      "name": "accts-switcher",
     },
-    "extensions/pi-claude-switcher": {
-      "name": "pi-claude-switcher",
+    "extensions/pi-accts-switcher": {
+      "name": "pi-accts-switcher",
       "version": "0.1.0",
       "dependencies": {
         "@mariozechner/pi-tui": "^0.73.1",
@@ -323,7 +323,7 @@
 
     "pend": ["pend@1.2.0", "", {}, "sha512-F3asv42UuXchdzt+xXqfW1OGlVBe+mxa2mqI0pg5yAHZPvFmY3Y6drSf/GQ1A86WgWEN9Kzh/WrgKa6iGcHXLg=="],
 
-    "pi-claude-switcher": ["pi-claude-switcher@workspace:extensions/pi-claude-switcher"],
+    "pi-accts-switcher": ["pi-accts-switcher@workspace:extensions/pi-accts-switcher"],
 
     "pi-session-sync": ["pi-session-sync@workspace:extensions/pi-session-sync"],
 

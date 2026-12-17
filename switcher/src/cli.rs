@@ -6,10 +6,10 @@ use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "claude-switcher",
+    name = "accts-switcher",
     version = crate::VERSION,
-    about = "Switch between multiple isolated Claude Code accounts.",
-    long_about = "claude-switcher manages several Claude Code configuration directories and \
+    about = "Switch between multiple isolated AI subscription accounts.",
+    long_about = "accts-switcher manages several Claude Code configuration directories and \
 selects one with an atomic symlink at ~/.claude-switcher. Point CLAUDE_CONFIG_DIR (or the \
 bundled `claude-switcher-exec` wrapper) at that symlink and every tool follows the active profile.\n\n\
 Run with no arguments to open the interactive TUI."
@@ -86,8 +86,8 @@ pub enum Command {
     Env,
     /// Print shell integration for live, in-shell switching (no new terminal).
     ///
-    /// Add `eval "$(claude-switcher shellenv)"` to your shell profile. It wraps
-    /// the `claude-switcher` command so that, after every switch, it re-resolves
+    /// Add `eval "$(accts-switcher shellenv)"` to your shell profile. It wraps
+    /// the `accts-switcher` command (and its aliases) so that, after every switch, it re-resolves
     /// and re-exports CLAUDE_CONFIG_DIR in the CURRENT shell.
     Shellenv,
     /// Diagnose and repair your setup: adopt existing Claude dirs, activate a

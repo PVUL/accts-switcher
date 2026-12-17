@@ -1,5 +1,5 @@
 /**
- * Drive `claude auth login` for one claude-switcher profile without a terminal
+ * Drive `claude auth login` for one accts-switcher Claude profile without a terminal
  * of its own, so pi can sign an account in (or back in) from inside a session —
  * locally or on a headless box over SSH.
  *

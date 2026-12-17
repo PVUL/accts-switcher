@@ -1,9 +1,9 @@
 /**
- * claude-switcher pi extension.
+ * accts-switcher pi extension (formerly pi-claude-switcher).
  *
  * Four features:
  *  1. Footer status — the active account + 5-hour usage on the footer's path row.
- *  2. /claude-switcher [account] — change the active Claude account without leaving pi
+ *  2. /accts-switcher [account] (alias /claude-switcher) — change the active Claude account without leaving pi
  *     (flips the symlink, re-points this process, reloads so history carries).
  *  3. /claude-login [account] — sign an account in (or back in) from inside pi,
  *     including on a headless box: shows the sign-in link, takes the pasted code
@@ -25,7 +25,7 @@
  * The account segment degrades gracefully as width tightens: it drops the
  * reset countdown, then the bar, keeping at least the account name.
  *
- * Data comes from `claude-switcher usage --json` (the active entry's 5-hour
+ * Data comes from `accts-switcher usage --json` (the active entry's 5-hour
  * window). It is the only network-touching path and is entirely best-effort:
  * if the binary is missing or usage is unavailable, the footer simply falls
  * back to showing the path across the full width.
@@ -46,20 +46,26 @@ import { authStatus, type LoginSession, resolveClaudeBinary, startLogin } from "
 
 const execFileAsync = promisify(execFile);
 
-// --- claude-switcher binary resolution ------------------------------------
+// --- accts-switcher binary resolution -------------------------------------
 
 // pi's PATH may not include ~/.local/bin (install.sh's default), so probe the
-// common install locations before falling back to a bare PATH lookup.
+// common install locations before falling back to a bare PATH lookup. The
+// pre-rename `claude-switcher` name is accepted too, so a machine that hasn't
+// reinstalled yet (or the box, whose nix still ships that name) keeps working.
 function resolveSwitcherBinary(): string {
-	const candidates = [
-		join(homedir(), ".local", "bin", "claude-switcher"),
-		"/usr/local/bin/claude-switcher",
-		"/opt/homebrew/bin/claude-switcher",
-	];
-	for (const c of candidates) {
-		if (existsSync(c)) return c;
+	const dirs = [join(homedir(), ".local", "bin"), "/usr/local/bin", "/opt/homebrew/bin", "/run/current-system/sw/bin"];
+	for (const name of ["accts-switcher", "claude-switcher"]) {
+		for (const dir of dirs) {
+			const c = join(dir, name);
+			if (existsSync(c)) return c;
+		}
 	}
-	return "claude-switcher"; // rely on PATH
+	return "accts-switcher"; // rely on PATH
+}
+
+/** Home root for the switcher's symlinks (honours the pre-rename env name). */
+function switcherHome(): string {
+	return process.env.ACCTS_SWITCHER_HOME || process.env.CLAUDE_SWITCHER_HOME || homedir();
 }
 
 const SWITCHER_BIN = resolveSwitcherBinary();
@@ -154,7 +160,7 @@ async function listAccounts(): Promise<Account[]> {
  * the bridge reads/writes its session JSONL under the right profile dir.
  */
 function resolveActiveConfigDir(): string {
-	const link = join(process.env.CLAUDE_SWITCHER_HOME || homedir(), ".claude-switcher");
+	const link = join(switcherHome(), ".claude-switcher");
 	try {
 		return readlinkSync(link);
 	} catch {
@@ -165,6 +171,8 @@ function resolveActiveConfigDir(): string {
 // Custom session entry that records which account a conversation belongs to.
 // Persisted (not sent to the LLM) so it survives reloads and cross-machine
 // resumes; we store the account *name* (portable) rather than an absolute dir.
+// Kept under its pre-rename name: existing sessions already carry entries of
+// this type, and renaming it would make resumed conversations lose their pin.
 const PIN_ENTRY_TYPE = "claude-switcher/pinned-account";
 interface PinData {
 	account: string;
@@ -181,7 +189,7 @@ function recordedAccount(ctx: ExtensionContext): string | undefined {
 }
 
 function expandHome(p: string): string {
-	const home = process.env.CLAUDE_SWITCHER_HOME || homedir();
+	const home = switcherHome();
 	if (p === "~") return home;
 	if (p.startsWith("~/")) return join(home, p.slice(2));
 	return p;
@@ -211,7 +219,7 @@ function applyPin(dir: string): void {
  * and breaking resume.
  *
  * Only a brand-new conversation (nothing recorded) captures the currently
- * active account and records it. An explicit /claude-switcher switch re-records
+ * active account and records it. An explicit /accts-switcher switch re-records
  * via `recordPin`.
  */
 async function restoreOrCapturePin(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
@@ -242,7 +250,7 @@ async function restoreOrCapturePin(pi: ExtensionAPI, ctx: ExtensionContext): Pro
 	}
 }
 
-/** Record + apply a specific account (an explicit /claude-switcher switch). */
+/** Record + apply a specific account (an explicit /accts-switcher switch). */
 async function recordPin(pi: ExtensionAPI, name: string): Promise<void> {
 	pinnedAccountName = name;
 	applyPin((await dirForAccount(name)) ?? resolveActiveConfigDir());
@@ -334,7 +342,7 @@ function sanitizeStatusText(text: string): string {
 
 // --- Reload ----------------------------------------------------------------
 
-const RELOAD_WIDGET_KEY = "claude-switcher-reload";
+const RELOAD_WIDGET_KEY = "accts-switcher-reload";
 
 /**
  * Reload immediately after a switch, showing a brief "reloading…" widget so the
@@ -635,14 +643,14 @@ function installAutoContinue(pi: ExtensionAPI): void {
 
 // --- /claude-login ----------------------------------------------------------
 //
-// Signs a claude-switcher profile in without leaving pi. Runs `claude auth login`
+// Signs an accts-switcher Claude profile in without leaving pi. Runs `claude auth login`
 // pinned to the profile's own dir (as the switcher TUI's re-login does), shows
 // the sign-in link, then asks for the code the browser hands back. Where the
 // browser can reach claude's localhost callback (a local Mac), the flow finishes
 // on its own and the code prompt closes itself. Success is judged by
 // `claude auth status`, never by scraping the TUI.
 
-const LOGIN_WIDGET_KEY = "claude-switcher-login";
+const LOGIN_WIDGET_KEY = "accts-switcher-login";
 let activeLogin: LoginSession | null = null;
 
 /** Best-effort: put the URL on the clipboard (pbcopy locally, OSC 52 over SSH). */
@@ -673,7 +681,7 @@ async function pickLoginAccount(ctx: ExtensionCommandContext, accounts: Account[
 
 async function runLogin(ctx: ExtensionCommandContext, account: Account): Promise<void> {
 	if (!account.path) {
-		ctx.ui.notify(`claude-switcher has no config dir for ${account.name}`, "error");
+		ctx.ui.notify(`accts-switcher has no config dir for ${account.name}`, "error");
 		return;
 	}
 	const claudeBin = resolveClaudeBinary();
@@ -811,9 +819,9 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	// /claude-login [account] — sign a claude-switcher account in from inside pi.
+	// /claude-login [account] — sign an accts-switcher Claude account in from inside pi.
 	pi.registerCommand("claude-login", {
-		description: "Sign a Claude account in (or back in) without leaving pi (claude-switcher)",
+		description: "Sign a Claude account in (or back in) without leaving pi (accts-switcher)",
 		getArgumentCompletions: async (prefix) => {
 			const items = (await listAccounts())
 				.filter((a) => a.name.startsWith(prefix))
@@ -829,7 +837,7 @@ export default function (pi: ExtensionAPI) {
 			accountsCache = null; // fresh signed-in state for the picker
 			const accounts = await listAccounts();
 			if (accounts.length === 0) {
-				ctx.ui.notify("No claude-switcher accounts found (add one with `claude-switcher add <name>`)", "error");
+				ctx.ui.notify("No accts-switcher accounts found (add one with `accts-switcher add <name>`)", "error");
 				return;
 			}
 			const name = args.trim();
@@ -842,12 +850,13 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// /claude-switcher [account] — change the active Claude account without leaving pi.
-	// Flips the claude-switcher symlink, re-points this process's
-	// CLAUDE_CONFIG_DIR at the new profile, then reloads so the bridge rebuilds
-	// the conversation under the new account (history is preserved pi-side).
-	pi.registerCommand("claude-switcher", {
-		description: "Switch the active Claude account (claude-switcher)",
+	// /accts-switcher [account] — change the active Claude account without leaving pi.
+	// Flips the Claude symlink, re-points this process's CLAUDE_CONFIG_DIR at the
+	// new profile, then reloads so the bridge rebuilds the conversation under the
+	// new account (history is preserved pi-side). Also registered under the
+	// pre-rename /claude-switcher name.
+	const switchCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
+		description: "Switch the active Claude account (accts-switcher)",
 		getArgumentCompletions: async (prefix) => {
 			const accounts = await listAccounts();
 			const items = accounts
@@ -862,7 +871,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const accounts = await listAccounts();
 			if (accounts.length === 0) {
-				ctx.ui.notify("No claude-switcher accounts found (is claude-switcher installed?)", "error");
+				ctx.ui.notify("No accts-switcher accounts found (is accts-switcher installed?)", "error");
 				return;
 			}
 
@@ -908,5 +917,7 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 		},
-	});
+	};
+	pi.registerCommand("accts-switcher", switchCommand);
+	pi.registerCommand("claude-switcher", switchCommand);
 }

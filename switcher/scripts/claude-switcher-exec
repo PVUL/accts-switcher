@@ -1,6 +1,6 @@
 #!/bin/sh
-# claude-switcher-exec — launch Claude Code using whichever profile
-# claude-switcher has activated.
+# claude-switcher-exec — launch Claude Code using whichever Claude profile
+# accts-switcher has activated.
 #
 # IMPORTANT: we export the *resolved* target of the ~/.claude-switcher symlink,
 # not the symlink path itself. On macOS, Claude Code keys the OAuth token in the
@@ -38,7 +38,7 @@ if [ -n "${CLAUDE_SWITCHER_PIN:-}" ]; then
 		"$CLAUDE_SWITCHER_PIN" >&2
 fi
 
-link="${CLAUDE_SWITCHER_HOME:-$HOME}/.claude-switcher"
+link="${ACCTS_SWITCHER_HOME:-${CLAUDE_SWITCHER_HOME:-$HOME}}/.claude-switcher"
 target="$(readlink "$link" 2>/dev/null || true)"
 [ -n "$target" ] || target="$link"
 export CLAUDE_CONFIG_DIR="$target"

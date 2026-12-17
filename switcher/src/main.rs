@@ -1,4 +1,4 @@
-//! claude-switcher — switch between multiple isolated Claude Code accounts.
+//! accts-switcher — switch between multiple isolated AI subscription accounts.
 
 mod cli;
 mod commands;
@@ -27,14 +27,14 @@ use paths::Paths;
 /// nix passes on the box. Shown by `--version` and in the TUI header so every
 /// machine can answer "which version?" — and so trzq can compare the installed
 /// binary against latest.
-pub const VERSION: &str = env!("CLAUDE_SWITCHER_VERSION_STR");
+pub const VERSION: &str = env!("ACCTS_SWITCHER_VERSION_STR");
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("claude-switcher: {e}");
+            eprintln!("accts-switcher: {e}");
             ExitCode::FAILURE
         }
     }
@@ -55,7 +55,7 @@ fn run(cli: Cli) -> error::Result<()> {
         let adopted = manager.bootstrap_if_empty()?;
         if !adopted.is_empty() {
             eprintln!(
-                "claude-switcher: imported existing Claude account(s): {}",
+                "accts-switcher: imported existing Claude account(s): {}",
                 adopted.join(", ")
             );
         }
