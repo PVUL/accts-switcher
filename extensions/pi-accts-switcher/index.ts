@@ -1,9 +1,9 @@
 /**
  * accts-switcher pi extension (formerly pi-claude-switcher).
  *
- * Four features:
+ * Five features:
  *  1. Footer status — the active account + 5-hour usage on the footer's path row.
- *  2. /accts-switcher [account] (alias /claude-switcher) — change the active Claude account without leaving pi
+ *  2. /accts-switcher [account] (alias /claude-switcher) — change the active Claude (or ChatGPT) account without leaving pi
  *     (flips the symlink, re-points this process, reloads so history carries).
  *  3. /claude-login [account] — sign an account in (or back in) from inside pi,
  *     including on a headless box: shows the sign-in link, takes the pasted code
@@ -15,6 +15,11 @@
  *     into the session* the first time it's pinned and restored by name on
  *     every later turn/resume — so a resumed conversation keeps its own account
  *     instead of following whatever the symlink points at now.
+ *  5. ChatGPT (pi's openai-codex provider) — the footer shows the active ChatGPT
+ *     account + its primary window whenever the current model is an openai-codex
+ *     one, and /accts-switcher lists ChatGPT accounts as `chatgpt/<name>`. A
+ *     ChatGPT switch just re-points ~/.pi/agent/auth.json (pi re-reads it per
+ *     request), so it needs no reload and no pin.
  *
  * Shows the active Claude account on the RIGHT side of the footer's path row
  * (row 1), above the model — so the status section stays 2 rows tall:
@@ -92,6 +97,66 @@ interface RawUsageEntry {
 	active?: boolean;
 	name?: string;
 	fiveHour?: { utilization?: number; resetsAt?: string } | null;
+}
+
+// --- ChatGPT (openai-codex) usage -----------------------------------------
+
+/** pi's provider id for ChatGPT-subscription models. */
+const CODEX_PROVIDER = "openai-codex";
+/** Prefix that marks a ChatGPT account in /accts-switcher arguments. */
+const CODEX_PREFIX = "chatgpt/";
+
+let codexSnapshot: AccountSnapshot | null = null;
+let codexFetchInFlight = false;
+// Whether the footer last rendered for an openai-codex model. ChatGPT usage is
+// only polled while that's true, so Claude-only sessions never hit chatgpt.com.
+let showingCodex = false;
+
+function refreshCodexUsage(): void {
+	if (codexFetchInFlight) return;
+	codexFetchInFlight = true;
+	execFile(SWITCHER_BIN, ["codex", "usage", "--json"], { timeout: 12000 }, (err, stdout) => {
+		codexFetchInFlight = false;
+		if (err) return; // older binary without `codex`, or offline: keep what we had
+		try {
+			const list = JSON.parse(stdout) as RawUsageEntry[];
+			const entry = Array.isArray(list) ? list.find((e) => e.active) : undefined;
+			codexSnapshot = entry?.name
+				? {
+						name: entry.name,
+						utilization:
+							typeof entry.fiveHour?.utilization === "number" ? entry.fiveHour.utilization : undefined,
+						resetsAt: entry.fiveHour?.resetsAt,
+					}
+				: null;
+			requestRender?.();
+		} catch {
+			// Malformed JSON — keep the prior snapshot.
+		}
+	});
+}
+
+/** Poll tick: Claude always (as before), ChatGPT only while it's on screen. */
+function refreshAllUsage(): void {
+	refreshUsage();
+	if (showingCodex) refreshCodexUsage();
+}
+
+interface CodexAccount {
+	name: string;
+	active: boolean;
+	email?: string;
+	plan?: string;
+}
+
+async function listCodexAccounts(): Promise<CodexAccount[]> {
+	try {
+		const { stdout } = await execFileAsync(SWITCHER_BIN, ["codex", "list", "--json"], { timeout: 8000 });
+		const parsed = JSON.parse(stdout) as CodexAccount[];
+		return Array.isArray(parsed) ? parsed : [];
+	} catch {
+		return []; // older binary without `codex`
+	}
 }
 
 function refreshUsage(): void {
@@ -388,9 +453,16 @@ function installFooter(pi: ExtensionAPI, ctx: ExtensionContext): void {
 				const sessionName = ctx.sessionManager.getSessionName();
 				if (sessionName) pwd = `${pwd} • ${sessionName}`;
 
+				// Show whichever subscription the current model actually bills:
+				// the ChatGPT account for openai-codex models, Claude otherwise.
+				const codexModel = ctx.model?.provider === CODEX_PROVIDER;
+				if (codexModel && !showingCodex) refreshCodexUsage(); // first render on a ChatGPT model
+				showingCodex = codexModel;
+				const shown = codexModel ? codexSnapshot : snapshot;
+
 				let pwdLine: string;
-				if (snapshot) {
-					const tiers = buildAccountTiers(theme, snapshot);
+				if (shown) {
+					const tiers = buildAccountTiers(theme, shown);
 					const GAP = 2;
 					const pwdW = visibleWidth(pwd);
 					// Pick the richest account tier that fits beside at least a
@@ -787,7 +859,7 @@ export default function (pi: ExtensionAPI) {
 		refreshUsage();
 		if (!pollTimer) {
 			// Re-poll periodically; this also re-renders so the countdown ticks.
-			pollTimer = setInterval(refreshUsage, 60_000);
+			pollTimer = setInterval(refreshAllUsage, 60_000);
 			pollTimer.unref?.();
 		}
 	};
@@ -856,31 +928,45 @@ export default function (pi: ExtensionAPI) {
 	// new account (history is preserved pi-side). Also registered under the
 	// pre-rename /claude-switcher name.
 	const switchCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
-		description: "Switch the active Claude account (accts-switcher)",
+		description: "Switch the active Claude or ChatGPT account (accts-switcher)",
 		getArgumentCompletions: async (prefix) => {
-			const accounts = await listAccounts();
-			const items = accounts
-				.filter((a) => a.name.startsWith(prefix))
-				.map((a) => ({
+			const [accounts, codex] = await Promise.all([listAccounts(), listCodexAccounts()]);
+			const items = [
+				...accounts.map((a) => ({
 					value: a.name,
 					label: a.active ? `${a.name} (active)` : a.name,
 					description: a.email,
-				}));
+				})),
+				...codex.map((a) => ({
+					value: `${CODEX_PREFIX}${a.name}`,
+					label: `${CODEX_PREFIX}${a.name}${a.active ? " (active)" : ""}`,
+					description: [a.email, a.plan && `ChatGPT ${a.plan}`].filter(Boolean).join(" · "),
+				})),
+			].filter((i) => i.value.startsWith(prefix));
 			return items.length > 0 ? items : null;
 		},
 		handler: async (args, ctx) => {
-			const accounts = await listAccounts();
-			if (accounts.length === 0) {
+			const [accounts, codex] = await Promise.all([listAccounts(), listCodexAccounts()]);
+			if (accounts.length === 0 && codex.length === 0) {
 				ctx.ui.notify("No accts-switcher accounts found (is accts-switcher installed?)", "error");
 				return;
 			}
 
 			let name = args.trim();
 			if (!name) {
-				const options = accounts.map((a) => (a.active ? `${a.name}  (active)` : a.name));
-				const picked = await ctx.ui.select("Switch Claude account", options);
+				// One picker for both: Claude accounts, then ChatGPT ones.
+				const options = [
+					...accounts.map((a) => (a.active ? `${a.name}  (active)` : a.name)),
+					...codex.map((a) => `${CODEX_PREFIX}${a.name}${a.active ? "  (active)" : ""}`),
+				];
+				const picked = await ctx.ui.select("Switch account", options);
 				if (!picked) return; // cancelled
 				name = picked.replace(/\s+\(active\)\s*$/, "").trim();
+			}
+
+			if (name.startsWith(CODEX_PREFIX)) {
+				await switchCodex(ctx, name.slice(CODEX_PREFIX.length), codex);
+				return;
 			}
 
 			const target = accounts.find((a) => a.name === name);
@@ -918,6 +1004,30 @@ export default function (pi: ExtensionAPI) {
 			}
 		},
 	};
+	// A ChatGPT switch: flip pi's auth.json symlink. pi re-reads auth.json on
+	// every request, so the running session moves over on its next turn — no
+	// reload, no pin (the credential isn't tied to a per-session directory).
+	const switchCodex = async (ctx: ExtensionCommandContext, name: string, codex: CodexAccount[]) => {
+		const target = codex.find((a) => a.name === name);
+		if (!target) {
+			ctx.ui.notify(`Unknown ChatGPT account: ${name}`, "error");
+			return;
+		}
+		if (target.active) {
+			ctx.ui.notify(`Already on ChatGPT ${name}`, "info");
+			return;
+		}
+		try {
+			await execFileAsync(SWITCHER_BIN, ["codex", "switch", name], { timeout: 8000 });
+		} catch (err) {
+			ctx.ui.notify(`Switch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+			return;
+		}
+		codexSnapshot = null;
+		refreshCodexUsage();
+		ctx.ui.notify(`ChatGPT → ${name}${target.email ? ` (${target.email})` : ""}`, "info");
+	};
+
 	pi.registerCommand("accts-switcher", switchCommand);
 	pi.registerCommand("claude-switcher", switchCommand);
 }

@@ -27,6 +27,11 @@ Four features:
 
    - `/accts-switcher` with no argument opens a picker (the active account is marked).
    - `/accts-switcher takeyoung` switches directly; account names tab-complete.
+   - ChatGPT accounts (pi's `openai-codex` provider) are listed too, as
+     `chatgpt/<name>`. Switching one re-points `~/.pi/agent/auth.json`; pi
+     re-reads it per request, so there's no reload — the next turn uses it.
+     When the current model is an `openai-codex` one, the footer shows the
+     active ChatGPT account and its primary usage window instead of Claude's.
 
 3. **`/claude-login [account]`** — sign an account in (or back in) without
    leaving pi, including on a headless box over SSH. It runs `claude auth login`

@@ -1,13 +1,14 @@
 # accts-switcher
 
-*Monorepo.* A Rust TUI for switching between fully isolated Claude accounts,
-plus the pi extensions that surface it inside your editor.
+*Monorepo.* A Rust TUI for switching between fully isolated AI subscription
+accounts — Claude Code profiles, and ChatGPT accounts for pi's `openai-codex`
+provider — plus the pi extensions that surface it inside your editor.
 
 ## Projects
 
 | Path | What it is | Stack |
 | ---- | ---------- | ----- |
-| [`switcher/`](switcher/) | The **accts-switcher** TUI + `claude-switcher-exec` wrapper — manage and switch isolated Claude config profiles. | Rust |
+| [`switcher/`](switcher/) | The **accts-switcher** TUI + `claude-switcher-exec` wrapper — manage and switch isolated Claude config profiles and ChatGPT (pi openai-codex) accounts. | Rust |
 | [`extensions/pi-accts-switcher/`](extensions/pi-accts-switcher/) | pi extension: active-account footer, `/accts-switcher` in-session account switching, `/claude-login` sign-in from pi. | TypeScript |
 | [`extensions/pi-session-sync/`](extensions/pi-session-sync/) | pi extension: sync pi session transcripts across machines via a private git remote. | TypeScript |
 

@@ -257,6 +257,43 @@ The **active profile is left alone**: the token is keyed to the profile's own
 directory, so re-signing an account in never means switching to it. Cancelling
 the flow (`Ctrl-C`) leaves the existing login untouched.
 
+### ChatGPT accounts (pi's openai-codex provider)
+
+pi stores every provider's login in one file, `~/.pi/agent/auth.json`, but it
+**follows that file if it's a symlink** (it writes through the link and locks
+the resolved file). So ChatGPT accounts work exactly like Claude profiles:
+
+```sh
+~/.config/accts-switcher/openai-codex/plus.auth.json     # a complete pi auth file per account
+~/.config/accts-switcher/openai-codex/pro.auth.json
+~/.pi/agent/auth.json  ->  …/openai-codex/plus.auth.json  # the switch
+```
+
+Switching re-points the link atomically; nothing is copied. pi re-reads
+auth.json on every request, so **running pi sessions move to the new account on
+their next turn** — no restart. Token refreshes land in the active account's own
+file, which matters because OpenAI refresh tokens are single-use.
+
+```sh
+accts-switcher codex login plus       # sign in (browser; device code over SSH) — creates the account
+accts-switcher codex login pro --device
+accts-switcher codex switch pro
+accts-switcher codex list             # or: codex current / codex usage
+accts-switcher codex adopt mine       # take over an auth.json you signed into with pi's /login
+```
+
+(`chatgpt` and `openai` are aliases for `codex`.) In the TUI, ChatGPT accounts
+are listed after the Claude ones and Enter switches whichever row is selected;
+`S` `A` asks which subscription a new account is for, and `S` `L` re-runs a
+ChatGPT sign-in. Sign-in is a port of pi's own `/login openai-codex` flows, so
+the stored credential is exactly what pi would have written.
+
+Caveats: the link swaps the *whole* auth.json, so another provider's API key
+kept there would be per-account; and unlike Claude there's no per-session pin —
+a switch applies to every pi process on the machine. A pre-existing regular
+auth.json is never clobbered: an empty one is backed up to
+`auth.json.pre-accts-switcher`, one holding credentials must be `codex adopt`ed.
+
 ### TUI keys
 
 | Key              | Action                                                       |
