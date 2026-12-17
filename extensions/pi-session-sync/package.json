@@ -7,7 +7,7 @@
   "author": "Paul Yun",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/PVUL/claude-switcher.git",
+    "url": "git+https://github.com/PVUL/accts-switcher.git",
     "directory": "extensions/pi-session-sync"
   },
   "keywords": [
