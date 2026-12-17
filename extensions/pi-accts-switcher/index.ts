@@ -43,7 +43,7 @@ import type { AssistantMessage } from "@mariozechner/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@mariozechner/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, readlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -109,6 +109,113 @@ interface RawUsageEntry {
  */
 function isLinked(e: { active?: boolean; linked?: boolean }): boolean {
 	return e.linked ?? e.active ?? false;
+}
+
+// --- Main-session model follows the active account ------------------------
+//
+// Switching to an account must also move THIS session onto that provider:
+// switching to a ChatGPT account while the session runs a Claude model would
+// otherwise mark ChatGPT active while every turn still bills Claude. We switch
+// to the last model used on that provider (remembered across sessions), else a
+// default. Only interactive sessions record it, so subagents picking other
+// models never overwrite the main session's choice.
+
+/** pi's Claude provider (settings' default). */
+const CLAUDE_PROVIDER = "claude-bridge";
+const CLAUDE_FALLBACK_MODEL = "claude-opus-5-5";
+const CODEX_FALLBACK_MODEL = "gpt-6.3-astra";
+
+type ProviderKind = "claude" | "codex";
+interface LastModels {
+	claude?: string; // "provider/modelId"
+	codex?: string;
+}
+
+function lastModelsFile(): string {
+	const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+	return join(base, "accts-switcher", "pi-last-models.json");
+}
+
+function readLastModels(): LastModels {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(lastModelsFile(), "utf8"));
+		if (!parsed || typeof parsed !== "object") return {};
+		const o = parsed as Record<string, unknown>;
+		return {
+			claude: typeof o.claude === "string" ? o.claude : undefined,
+			codex: typeof o.codex === "string" ? o.codex : undefined,
+		};
+	} catch {
+		return {};
+	}
+}
+
+function rememberModel(kind: ProviderKind, provider: string, id: string): void {
+	const all = readLastModels();
+	const ref = `${provider}/${id}`;
+	if (all[kind] === ref) return;
+	all[kind] = ref;
+	try {
+		const file = lastModelsFile();
+		mkdirSync(join(file, ".."), { recursive: true });
+		writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`);
+	} catch {
+		// best-effort: a failed write just means the default is used next time
+	}
+}
+
+/** Which account kind a model bills, if it's one we manage. */
+function kindOf(provider: string | undefined): ProviderKind | undefined {
+	if (provider === CODEX_PROVIDER) return "codex";
+	if (provider === CLAUDE_PROVIDER) return "claude";
+	return undefined;
+}
+
+/** pi's configured default model (settings.json), used as the Claude fallback. */
+function settingsDefault(): { provider?: string; model?: string } {
+	try {
+		const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+		const s = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as Record<string, unknown>;
+		return {
+			provider: typeof s.defaultProvider === "string" ? s.defaultProvider : undefined,
+			model: typeof s.defaultModel === "string" ? s.defaultModel : undefined,
+		};
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * Put the session on a model of `kind`, unless it's already on one. Returns a
+ * short note for the switch message ("model → …"), or an error string.
+ */
+async function ensureSessionModel(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	kind: ProviderKind,
+): Promise<{ note?: string; error?: string }> {
+	if (kindOf(ctx.model?.provider) === kind) return {};
+	const reg = ctx.modelRegistry;
+	const candidates: Array<[string, string]> = [];
+	const last = readLastModels()[kind];
+	if (last) {
+		const slash = last.indexOf("/");
+		if (slash > 0) candidates.push([last.slice(0, slash), last.slice(slash + 1)]);
+	}
+	if (kind === "codex") {
+		candidates.push([CODEX_PROVIDER, CODEX_FALLBACK_MODEL]);
+	} else {
+		const d = settingsDefault();
+		if (d.provider === CLAUDE_PROVIDER && d.model) candidates.push([CLAUDE_PROVIDER, d.model]);
+		candidates.push([CLAUDE_PROVIDER, CLAUDE_FALLBACK_MODEL]);
+	}
+	let model = candidates.map(([p, id]) => reg.find(p, id)).find((m) => m !== undefined);
+	// Last resort: any available model of that provider.
+	model ??= reg.getAvailable().find((m) => kindOf(m.provider) === kind);
+	if (!model) return { error: `no ${kind === "codex" ? "ChatGPT" : "Claude"} model available` };
+	const ok = await pi.setModel(model);
+	if (!ok) return { error: `couldn't switch the model to ${model.provider}/${model.id} (not signed in?)` };
+	return { note: `model → ${model.id}` };
 }
 
 /** Picker suffix: "(active)" for the one active account, "(subagents)" for the
@@ -894,6 +1001,14 @@ export default function (pi: ExtensionAPI) {
 		ensureFooter(ctx);
 		await schedulePin(pi, ctx, true);
 	});
+	// Remember the main session's model per provider, so switching accounts can
+	// return to it. Interactive sessions only: subagents run headless and pick
+	// their own models, which must not overwrite the main session's choice.
+	pi.on("model_select", (event, ctx) => {
+		if (!ctx.hasUI) return;
+		const kind = kindOf(event.model.provider);
+		if (kind) rememberModel(kind, event.model.provider, event.model.id);
+	});
 	// before_agent_start fires per turn; only fill an unset pin here as a fallback
 	// for reload paths that don't re-fire session_start — never re-resolve when a
 	// pin already exists, or a mid-conversation symlink flip would scatter the
@@ -997,7 +1112,11 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (target.active) {
-				ctx.ui.notify(`Already on ${name}`, "info");
+				// Already the active account, but this session may still be on a
+				// ChatGPT model: move it back onto Claude rather than say "already on".
+				const r = await ensureSessionModel(pi, ctx, "claude");
+				if (r.error) ctx.ui.notify(`On ${name}, but ${r.error}`, "warning");
+				else ctx.ui.notify(r.note ? `${name} — ${r.note}` : `Already on ${name}`, "info");
 				return;
 			}
 
@@ -1015,6 +1134,11 @@ export default function (pi: ExtensionAPI) {
 			await recordPin(pi, name);
 			snapshot = null; // force the footer to refetch usage for the new account
 
+			// Put the session back on a Claude model if it was on ChatGPT; setModel is
+			// recorded in session history, so the reload below keeps it.
+			const modelSwitch = await ensureSessionModel(pi, ctx, "claude");
+			if (modelSwitch.error) ctx.ui.notify(`Switched to ${name}, but ${modelSwitch.error}`, "warning");
+
 			try {
 				await switchThenReload(ctx, name);
 			} catch (err) {
@@ -1026,28 +1150,35 @@ export default function (pi: ExtensionAPI) {
 			}
 		},
 	};
-	// A ChatGPT switch: flip pi's auth.json symlink. pi re-reads auth.json on
-	// every request, so the running session moves over on its next turn — no
-	// reload, no pin (the credential isn't tied to a per-session directory).
+	// A ChatGPT switch: flip pi's auth.json symlink (pi re-reads it on every
+	// request — no reload, no pin), make ChatGPT the active provider, and move
+	// THIS session onto a ChatGPT model so the main agent actually runs on it.
 	const switchCodex = async (ctx: ExtensionCommandContext, name: string, codex: CodexAccount[]) => {
 		const target = codex.find((a) => a.name === name);
 		if (!target) {
 			ctx.ui.notify(`Unknown ChatGPT account: ${name}`, "error");
 			return;
 		}
-		if (target.active) {
+		const onCodexModel = kindOf(ctx.model?.provider) === "codex";
+		if (target.active && onCodexModel) {
 			ctx.ui.notify(`Already on ChatGPT ${name}`, "info");
 			return;
 		}
-		try {
-			await execFileAsync(SWITCHER_BIN, ["codex", "switch", name], { timeout: 8000 });
-		} catch (err) {
-			ctx.ui.notify(`Switch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-			return;
+		if (!target.active) {
+			try {
+				await execFileAsync(SWITCHER_BIN, ["codex", "switch", name], { timeout: 8000 });
+			} catch (err) {
+				ctx.ui.notify(`Switch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+				return;
+			}
 		}
+		accountsCache = null;
 		codexSnapshot = null;
+		const r = await ensureSessionModel(pi, ctx, "codex");
 		refreshCodexUsage();
-		ctx.ui.notify(`ChatGPT → ${name}${target.email ? ` (${target.email})` : ""}`, "info");
+		const who = `ChatGPT → ${name}${target.email ? ` (${target.email})` : ""}`;
+		if (r.error) ctx.ui.notify(`${who}, but ${r.error}`, "warning");
+		else ctx.ui.notify(r.note ? `${who} · ${r.note}` : who, "info");
 	};
 
 	pi.registerCommand("accts-switcher", switchCommand);
