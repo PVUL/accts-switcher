@@ -46,9 +46,12 @@ pub fn run(cmd: Command, mgr: &mut Manager) -> Result<()> {
             mgr.rename(&old, &new)?;
             println!("Renamed '{old}' to '{new}'.");
         }
-        Command::Current => match mgr.profiles_reported().into_iter().find(|p| p.active) {
+        Command::Current => match mgr.current() {
+            Some(p) if p.provider == crate::profile::Provider::Codex => {
+                println!("{} [{}]", describe(&p), p.provider.label())
+            }
             Some(p) => println!("{}", describe(&p)),
-            None => println!("(no active profile)"),
+            None => println!("(no active account)"),
         },
         Command::List { json } => list(mgr, json)?,
         Command::Usage { json } => usage(mgr, json)?,
@@ -137,7 +140,7 @@ fn list(mgr: &Manager, json: bool) -> Result<()> {
         return Ok(());
     }
     for p in &profiles {
-        let marker = if p.active { "*" } else { " " };
+        let marker = marker(p);
         let mut line = format!("{marker} {}", p.name);
         if let Some(id) = p.identity() {
             line.push_str(&format!(" ({id})"));
@@ -214,7 +217,7 @@ fn usage(mgr: &mut Manager, json: bool) -> Result<()> {
     }
 
     for (p, usage, is_cached) in &rows {
-        let marker = if p.active { "*" } else { " " };
+        let marker = marker(p);
         let mut header = format!("{marker} {}", p.name);
         if let Some(id) = p.identity() {
             header.push_str(&format!(" ({id})"));
@@ -254,7 +257,7 @@ fn codex(cmd: CodexCommand, mgr: &mut Manager) -> Result<()> {
         }
         CodexCommand::Switch { name } => {
             mgr.codex_switch(&name)?;
-            println!("Switched ChatGPT to {name} — running pi sessions use it from their next request.");
+            println!("Switched to ChatGPT {name} — running pi sessions use it from their next request.");
             Ok(())
         }
         CodexCommand::Login { name, device, browser } => {
@@ -324,6 +327,7 @@ fn codex_list(mgr: &Manager, json: bool) -> Result<()> {
                     "emailMismatch": p.email_mismatch().is_some(),
                     "plan": p.plan,
                     "active": p.active,
+                    "linked": p.linked,
                     "authenticated": p.authenticated,
                     "lastUsed": p.last_used,
                 })
@@ -337,7 +341,7 @@ fn codex_list(mgr: &Manager, json: bool) -> Result<()> {
         return Ok(());
     }
     for p in &profiles {
-        let marker = if p.active { "*" } else { " " };
+        let marker = marker(p);
         let mut line = format!("{marker} {}", p.name);
         if let Some(id) = p.identity() {
             line.push_str(&format!(" ({id})"));
@@ -396,7 +400,7 @@ fn codex_usage(mgr: &mut Manager, json: bool) -> Result<()> {
         return Ok(());
     }
     for (p, usage, is_cached) in &rows {
-        let marker = if p.active { "*" } else { " " };
+        let marker = marker(p);
         let mut header = format!("{marker} {}", p.name);
         if let Some(id) = p.identity() {
             header.push_str(&format!(" ({id})"));
@@ -453,12 +457,25 @@ fn usage_json(p: &Profile, usage: Option<&crate::usage::Usage>, cached: bool) ->
         "emailMismatch": p.email_mismatch().is_some(),
         "plan": p.plan,
         "active": p.active,
+        "linked": p.linked,
         "available": usage.is_some(),
         "cached": cached && usage.is_some(),
         "fiveHour": usage.and_then(|u| win(u.five_hour.as_ref())),
         "sevenDay": usage.and_then(|u| win(u.seven_day.as_ref())),
         "sevenDayOpus": usage.and_then(|u| win(u.seven_day_opus.as_ref())),
     })
+}
+
+/// `*` the one active account; `~` linked for its provider but secondary
+/// (subagents on that provider use it).
+fn marker(p: &Profile) -> &'static str {
+    if p.active {
+        "*"
+    } else if p.linked {
+        "~"
+    } else {
+        " "
+    }
 }
 
 fn describe(p: &Profile) -> String {
@@ -554,6 +571,7 @@ fn profiles_to_json(profiles: &[Profile]) -> String {
                 "emailMismatch": p.email_mismatch().is_some(),
                 "plan": p.plan,
                 "active": p.active,
+                "linked": p.linked,
                 "exists": p.exists,
                 "authenticated": p.authenticated,
                 "lastUsed": p.last_used,

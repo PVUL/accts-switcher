@@ -167,18 +167,26 @@ fn used_label(ts: Option<DateTime<Utc>>) -> String {
     format!("used {n}{unit} ago")
 }
 
+/// `✓` marks the one active account; `◦` the other provider's linked account,
+/// which stays usable (e.g. by a subagent on that provider) but isn't active.
+fn check_span(p: &Profile) -> Span<'static> {
+    if p.active {
+        Span::styled("✓ ", Style::default().fg(Color::Green))
+    } else if p.linked {
+        Span::styled("◦ ", secondary())
+    } else {
+        Span::styled("  ", Style::default().fg(Color::DarkGray))
+    }
+}
+
 /// The three-line profile row: the name, plan, and a compact inline used-time
 /// (e.g. "paul-nhost (Team) used 3m ago"), with any status tags flushed to the
 /// right edge on the same line, then the 5h and 7d usage bars. `width` is the
 /// row's usable text width, used to pad the name line so the tags sit against
 /// the right border.
 fn detailed_item(p: &Profile, state: Option<&UsageState>, width: usize, mixed: bool) -> ListItem<'static> {
-    let check = if p.active { "✓ " } else { "  " };
     let mut left = vec![
-        Span::styled(
-            check,
-            Style::default().fg(if p.active { Color::Green } else { Color::DarkGray }),
-        ),
+        check_span(p),
         Span::styled(
             p.name.clone(),
             Style::default().add_modifier(if p.active {
@@ -200,6 +208,9 @@ fn detailed_item(p: &Profile, state: Option<&UsageState>, width: usize, mixed: b
 
     // Any status tags stay flushed to the right edge so the warnings stand out.
     let mut tags = Vec::new();
+    if p.linked && !p.active {
+        tags.push("subagents");
+    }
     // A ChatGPT account has no directory; a missing auth file just means
     // "not signed in", which the next tag already says.
     if !p.exists && p.provider == Provider::Claude {
@@ -243,12 +254,8 @@ fn plan_label(p: &Profile, mixed: bool) -> Option<String> {
 /// padded to `name_width` so bars align across rows; only the 5-hour window is
 /// shown.
 fn compact_line(p: &Profile, state: Option<&UsageState>, name_width: usize, mixed: bool) -> Line<'static> {
-    let check = if p.active { "✓ " } else { "  " };
     let mut spans = vec![
-        Span::styled(
-            check,
-            Style::default().fg(if p.active { Color::Green } else { Color::DarkGray }),
-        ),
+        check_span(p),
         Span::styled(
             format!("{:<name_width$}", p.name),
             Style::default().add_modifier(if p.active {

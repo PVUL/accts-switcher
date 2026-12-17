@@ -18,6 +18,15 @@ pub enum Provider {
 }
 
 impl Provider {
+    /// Parse a machine id (see [`id`](Self::id)).
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim() {
+            "claude" => Some(Provider::Claude),
+            s if s == crate::codex::PROVIDER_ID => Some(Provider::Codex),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Provider::Claude => "Claude",
@@ -56,6 +65,12 @@ pub struct Profile {
     pub plan: Option<String>,
     pub exists: bool,
     pub authenticated: bool,
+    /// The account its provider's symlink points at — what that provider's
+    /// tools (and subagents running on it) use right now. One per provider.
+    pub linked: bool,
+    /// The single account you're "on": the linked account of the *primary*
+    /// provider. At most one profile across all providers is active; the other
+    /// provider's linked account stays usable (e.g. by subagents) but isn't it.
     pub active: bool,
 }
 

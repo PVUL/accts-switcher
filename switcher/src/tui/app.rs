@@ -228,7 +228,7 @@ impl<'m> App<'m> {
         }
         let name = key;
         let home = self.home.clone();
-        let link = if profile.active {
+        let link = if profile.linked {
             Some(self.active_link.clone())
         } else {
             None
@@ -1213,14 +1213,29 @@ mod tests {
         let providers: Vec<Provider> = app.profiles().iter().map(|p| p.provider).collect();
         assert_eq!(providers, vec![Provider::Claude, Provider::Claude, Provider::Codex, Provider::Codex]);
 
-        // Switching ChatGPT leaves the Claude active account alone.
+        let find = |app: &App, n: &str| app.profiles().iter().find(|p| p.name == n).unwrap().clone();
+        let active_count = |app: &App| app.profiles().iter().filter(|p| p.active).count();
+        assert!(find(&app, "work").active, "Claude is primary by default");
+        assert_eq!(active_count(&app), 1);
+
+        // Switching to ChatGPT makes it the one active account; Claude's link
+        // stays in place (secondary, for subagents) but is no longer active.
         app.selected = app.profiles().iter().position(|p| p.name == "gpt-b").unwrap() + 1;
         app.switch_selected();
-        let active = |app: &App, n: &str| app.profiles().iter().find(|p| p.name == n).unwrap().active;
-        assert!(active(&app, "gpt-b") && !active(&app, "gpt-a"));
-        assert!(active(&app, "work"), "Claude untouched");
+        assert!(find(&app, "gpt-b").active && !find(&app, "gpt-a").linked);
+        let work = find(&app, "work");
+        assert!(work.linked && !work.active, "Claude stays linked but secondary");
+        assert_eq!(active_count(&app), 1, "exactly one active account");
         assert!(app.status.as_deref().unwrap().contains("ChatGPT"));
         assert_eq!(app.selected_profile().unwrap().name, "gpt-b", "highlight follows the switch");
+
+        // Switching back to a Claude profile flips primary back.
+        app.selected = app.profiles().iter().position(|p| p.name == "personal").unwrap() + 1;
+        app.switch_selected();
+        assert!(find(&app, "personal").active);
+        let gpt = find(&app, "gpt-b");
+        assert!(gpt.linked && !gpt.active, "ChatGPT stays linked but secondary");
+        assert_eq!(active_count(&app), 1);
     }
 
     #[test]

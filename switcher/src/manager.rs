@@ -14,7 +14,7 @@ use crate::detect;
 use crate::error::{Error, Result};
 use crate::metadata::{Metadata, ProfileMeta, Settings};
 use crate::paths::Paths;
-use crate::profile::{validate_name, Profile};
+use crate::profile::{validate_name, Profile, Provider};
 use crate::symlink;
 
 mod codex;
@@ -92,6 +92,29 @@ impl Manager {
         self.update(|m| m.usage_cache = Some(cache))
     }
 
+    /// The primary provider: the one whose linked account is *the* active
+    /// account. Only one account is ever active; the other provider keeps its
+    /// link (so e.g. a subagent on that provider still has an account) but is
+    /// secondary. Defaults to Claude, or ChatGPT when no Claude profile is linked.
+    pub fn primary(&self) -> Provider {
+        let stored = fs::read_to_string(self.paths.primary_file())
+            .ok()
+            .and_then(|s| Provider::from_id(&s));
+        match stored {
+            Some(p) => p,
+            None if self.meta.active.is_none() && self.meta.codex.active.is_some() => Provider::Codex,
+            None => Provider::Claude,
+        }
+    }
+
+    /// Make `provider` primary, so its linked account becomes the one active
+    /// account (and the other provider's account is shown as secondary).
+    pub fn set_primary(&self, provider: Provider) -> Result<()> {
+        fs::create_dir_all(&self.paths.config_dir)?;
+        symlink::atomic_write(&self.paths.primary_file(), format!("{}\n", provider.id()).as_bytes())?;
+        Ok(())
+    }
+
     /// Determine the active profile name by resolving the symlink target and
     /// matching it against known profile paths.
     fn active_name_from_link(paths: &Paths, meta: &Metadata) -> Option<String> {
@@ -123,7 +146,8 @@ impl Manager {
         self.profiles_marking(self.reporting_active_name().as_deref())
     }
 
-    fn profiles_marking(&self, active: Option<&str>) -> Vec<Profile> {
+    fn profiles_marking(&self, linked: Option<&str>) -> Vec<Profile> {
+        let primary = self.primary() == Provider::Claude;
         let mut profiles: Vec<Profile> = self
             .meta
             .profiles
@@ -141,8 +165,9 @@ impl Manager {
                 } else {
                     None
                 };
+                let is_linked = linked == Some(m.name.as_str());
                 Profile {
-                    provider: crate::profile::Provider::Claude,
+                    provider: Provider::Claude,
                     name: m.name.clone(),
                     email: account.email.clone().or_else(|| m.email.clone()),
                     expected_email: m.email.clone(),
@@ -151,14 +176,15 @@ impl Manager {
                     last_used,
                     exists,
                     authenticated: account.authenticated,
-                    active: active == Some(m.name.as_str()),
+                    linked: is_linked,
+                    active: is_linked && primary,
                     path,
                 }
             })
             .collect();
         profiles.sort_by(|a, b| {
-            // Active always first.
-            b.active.cmp(&a.active).then_with(|| {
+            // The linked profile always first.
+            b.linked.cmp(&a.linked).then_with(|| {
                 // Then most-recently-used first; never-used (None) last.
                 match (a.last_used, b.last_used) {
                     (Some(x), Some(y)) => y.cmp(&x),
@@ -171,8 +197,16 @@ impl Manager {
         profiles
     }
 
+    /// The Claude profile `~/.claude-switcher` points at (primary or not).
     pub fn active(&self) -> Option<Profile> {
-        self.profiles().into_iter().find(|p| p.active)
+        self.profiles().into_iter().find(|p| p.linked)
+    }
+
+    /// The one active account across all providers, if any.
+    pub fn current(&self) -> Option<Profile> {
+        let mut all = self.profiles_reported();
+        all.extend(self.codex_profiles());
+        all.into_iter().find(|p| p.active)
     }
 
     /// The name read-only commands should report as active: the session's pin
@@ -235,7 +269,7 @@ impl Manager {
         let first = self.meta.profiles.len() == 1;
         self.save()?;
         if first {
-            self.switch(name)?;
+            self.link(name)?;
         }
         Ok(self
             .profiles()
@@ -278,8 +312,10 @@ impl Manager {
 
         let first = self.meta.profiles.len() == 1;
         self.save()?;
-        if activate || first {
+        if activate {
             self.switch(name)?;
+        } else if first {
+            self.link(name)?;
         }
         Ok(self
             .profiles()
@@ -398,7 +434,16 @@ impl Manager {
     }
 
     /// Switch the active profile by repointing the symlink atomically.
+    /// Switch to `name`: link it and make Claude primary, so it becomes the one
+    /// active account.
     pub fn switch(&mut self, name: &str) -> Result<()> {
+        self.link(name)?;
+        self.set_primary(Provider::Claude)
+    }
+
+    /// Point `~/.claude-switcher` at `name` without changing which provider is
+    /// primary (first add/adopt, falling back after a remove).
+    fn link(&mut self, name: &str) -> Result<()> {
         self.sync_from_disk()?;
         let meta = self
             .meta
@@ -482,7 +527,7 @@ impl Manager {
         if was_active {
             // Fall back to the first remaining profile.
             if let Some(next) = self.meta.profiles.first().map(|p| p.name.clone()) {
-                self.switch(&next)?;
+                self.link(&next)?;
             } else {
                 self.meta.active = None;
                 let _ = fs::remove_file(self.paths.active_link());

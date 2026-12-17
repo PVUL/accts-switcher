@@ -94,6 +94,13 @@ impl Paths {
         self.config_dir.join("profiles.json")
     }
 
+    /// Which provider is primary (the one whose linked account is *the* active
+    /// account). Its own tiny file so older binaries that rewrite profiles.json
+    /// with only the fields they know can't drop it.
+    pub fn primary_file(&self) -> PathBuf {
+        self.config_dir.join("primary")
+    }
+
     /// Expand a stored path that may begin with `~`.
     pub fn expand(&self, raw: &str) -> PathBuf {
         if let Some(rest) = raw.strip_prefix("~/") {

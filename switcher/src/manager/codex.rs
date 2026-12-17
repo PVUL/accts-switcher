@@ -71,6 +71,7 @@ impl Manager {
     pub fn codex_profiles(&self) -> Vec<Profile> {
         let cp = self.codex_paths();
         let active = self.meta.codex.active.as_deref();
+        let primary = self.primary() == Provider::Codex;
         let mut out: Vec<Profile> = self
             .meta
             .codex
@@ -90,13 +91,14 @@ impl Manager {
                     plan: id.plan(),
                     exists: path.is_file(),
                     authenticated: cred.is_some(),
-                    active: active == Some(m.name.as_str()),
+                    linked: active == Some(m.name.as_str()),
+                    active: primary && active == Some(m.name.as_str()),
                     path,
                 }
             })
             .collect();
         out.sort_by(|a, b| {
-            b.active.cmp(&a.active).then_with(|| match (a.last_used, b.last_used) {
+            b.linked.cmp(&a.linked).then_with(|| match (a.last_used, b.last_used) {
                 (Some(x), Some(y)) => y.cmp(&x),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -106,8 +108,9 @@ impl Manager {
         out
     }
 
+    /// The ChatGPT account pi's auth.json points at (primary or not).
     pub fn codex_active(&self) -> Option<Profile> {
-        self.codex_profiles().into_iter().find(|p| p.active)
+        self.codex_profiles().into_iter().find(|p| p.linked)
     }
 
     /// Store a fresh sign-in under `name`, creating the account if it's new.
@@ -151,7 +154,7 @@ impl Manager {
 
         let activated = self.meta.codex.active.is_none();
         if activated {
-            self.codex_switch(name)?;
+            self.codex_link(name)?;
         }
         Ok(LoginOutcome {
             created,
@@ -167,7 +170,16 @@ impl Manager {
     /// (it's backed up regardless); if it holds a ChatGPT login or any other
     /// provider's credential we refuse and point at `codex adopt`, so nothing a
     /// user set up by hand is ever silently dropped.
+    ///
+    /// Also makes ChatGPT the primary provider, so this becomes the one active
+    /// account (the linked Claude profile stays usable by subagents).
     pub fn codex_switch(&mut self, name: &str) -> Result<()> {
+        self.codex_link(name)?;
+        self.set_primary(Provider::Codex)
+    }
+
+    /// Point pi's auth.json at `name` without changing the primary provider.
+    fn codex_link(&mut self, name: &str) -> Result<()> {
         self.sync_from_disk()?;
         if !self.meta.codex.contains(name) {
             return Err(Error::UnknownProfile(name.to_string()));

@@ -95,8 +95,28 @@ let pinnedAccountName: string | null = null;
 
 interface RawUsageEntry {
 	active?: boolean;
+	/** Linked for its provider (may be secondary). Absent from older binaries. */
+	linked?: boolean;
 	name?: string;
 	fiveHour?: { utilization?: number; resetsAt?: string } | null;
+}
+
+/**
+ * Only ONE account is active across Claude + ChatGPT (`active`). The other
+ * provider still has a `linked` account — what its symlink points at, used by
+ * e.g. a subagent on that provider. Footer/pin need the linked account of a
+ * given provider; older binaries without `linked` only know `active`.
+ */
+function isLinked(e: { active?: boolean; linked?: boolean }): boolean {
+	return e.linked ?? e.active ?? false;
+}
+
+/** Picker suffix: "(active)" for the one active account, "(subagents)" for the
+ *  other provider's linked-but-secondary account. */
+function stateSuffix(e: { active?: boolean; linked?: boolean }, sep = " "): string {
+	if (e.active) return `${sep}(active)`;
+	if (e.linked) return `${sep}(subagents)`;
+	return "";
 }
 
 // --- ChatGPT (openai-codex) usage -----------------------------------------
@@ -120,7 +140,7 @@ function refreshCodexUsage(): void {
 		if (err) return; // older binary without `codex`, or offline: keep what we had
 		try {
 			const list = JSON.parse(stdout) as RawUsageEntry[];
-			const entry = Array.isArray(list) ? list.find((e) => e.active) : undefined;
+			const entry = Array.isArray(list) ? list.find(isLinked) : undefined;
 			codexSnapshot = entry?.name
 				? {
 						name: entry.name,
@@ -145,6 +165,7 @@ function refreshAllUsage(): void {
 interface CodexAccount {
 	name: string;
 	active: boolean;
+	linked?: boolean;
 	email?: string;
 	plan?: string;
 }
@@ -173,7 +194,7 @@ function refreshUsage(): void {
 			// different account than it runs on. Fall back to the active account when
 			// there's no pin yet (or it isn't present on this machine).
 			const entry =
-				(pinnedAccountName && list.find((e) => e.name === pinnedAccountName)) || list.find((e) => e.active);
+				(pinnedAccountName && list.find((e) => e.name === pinnedAccountName)) || list.find(isLinked);
 			if (entry?.name) {
 				snapshot = {
 					name: entry.name,
@@ -194,6 +215,7 @@ function refreshUsage(): void {
 interface Account {
 	name: string;
 	active: boolean;
+	linked?: boolean;
 	email?: string;
 	/** The email the profile is bound to (what it *should* be signed in as). */
 	expectedEmail?: string;
@@ -301,7 +323,7 @@ async function restoreOrCapturePin(pi: ExtensionAPI, ctx: ExtensionContext): Pro
 			// session still runs, but DON'T overwrite the record: a later resume on
 			// the right machine must still restore the real owner.
 		}
-		const active = (await listAccounts()).find((a) => a.active);
+		const active = (await listAccounts()).find(isLinked);
 		if (active?.path) {
 			pinnedAccountName = active.name;
 			applyPin(expandHome(active.path));
@@ -934,12 +956,12 @@ export default function (pi: ExtensionAPI) {
 			const items = [
 				...accounts.map((a) => ({
 					value: a.name,
-					label: a.active ? `${a.name} (active)` : a.name,
+					label: `${a.name}${stateSuffix(a)}`,
 					description: a.email,
 				})),
 				...codex.map((a) => ({
 					value: `${CODEX_PREFIX}${a.name}`,
-					label: `${CODEX_PREFIX}${a.name}${a.active ? " (active)" : ""}`,
+					label: `${CODEX_PREFIX}${a.name}${stateSuffix(a)}`,
 					description: [a.email, a.plan && `ChatGPT ${a.plan}`].filter(Boolean).join(" · "),
 				})),
 			].filter((i) => i.value.startsWith(prefix));
@@ -956,12 +978,12 @@ export default function (pi: ExtensionAPI) {
 			if (!name) {
 				// One picker for both: Claude accounts, then ChatGPT ones.
 				const options = [
-					...accounts.map((a) => (a.active ? `${a.name}  (active)` : a.name)),
-					...codex.map((a) => `${CODEX_PREFIX}${a.name}${a.active ? "  (active)" : ""}`),
+					...accounts.map((a) => `${a.name}${stateSuffix(a, "  ")}`),
+					...codex.map((a) => `${CODEX_PREFIX}${a.name}${stateSuffix(a, "  ")}`),
 				];
 				const picked = await ctx.ui.select("Switch account", options);
 				if (!picked) return; // cancelled
-				name = picked.replace(/\s+\(active\)\s*$/, "").trim();
+				name = picked.replace(/\s+\((active|subagents)\)\s*$/, "").trim();
 			}
 
 			if (name.startsWith(CODEX_PREFIX)) {
