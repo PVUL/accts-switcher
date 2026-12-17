@@ -14,7 +14,7 @@ use ratatui::Frame;
 
 use chrono::{DateTime, Utc};
 
-use crate::profile::Profile;
+use crate::profile::{Profile, Provider};
 
 use super::app::{App, InputAction, Mode, UsageState};
 
@@ -104,18 +104,20 @@ fn draw_list(f: &mut Frame, area: Rect, app: &App) {
     let items: Vec<ListItem> = if app.compact() {
         // Pad names to the widest so the bars line up across rows.
         let name_width = app.profiles().iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
+        let mixed = app.mixed_providers();
         app.profiles()
             .iter()
-            .map(|p| ListItem::new(compact_line(p, app.usage(&p.name), name_width)))
+            .map(|p| ListItem::new(compact_line(p, app.usage(&p.key()), name_width, mixed)))
             .collect()
     } else {
         // Width available to a row's text: the list area minus the block's two
         // borders and the always-reserved 2-col highlight gutter ("› "). Used
         // to flush the last-used text to the right edge of the name line.
         let content_width = area.width.saturating_sub(4) as usize;
+        let mixed = app.mixed_providers();
         app.profiles()
             .iter()
-            .map(|p| detailed_item(p, app.usage(&p.name), content_width))
+            .map(|p| detailed_item(p, app.usage(&p.key()), content_width, mixed))
             .collect()
     };
 
@@ -170,7 +172,7 @@ fn used_label(ts: Option<DateTime<Utc>>) -> String {
 /// right edge on the same line, then the 5h and 7d usage bars. `width` is the
 /// row's usable text width, used to pad the name line so the tags sit against
 /// the right border.
-fn detailed_item(p: &Profile, state: Option<&UsageState>, width: usize) -> ListItem<'static> {
+fn detailed_item(p: &Profile, state: Option<&UsageState>, width: usize, mixed: bool) -> ListItem<'static> {
     let check = if p.active { "✓ " } else { "  " };
     let mut left = vec![
         Span::styled(
@@ -188,8 +190,9 @@ fn detailed_item(p: &Profile, state: Option<&UsageState>, width: usize) -> ListI
     ];
     // Show just the plan (Pro / Team / Max) after the name, not the email —
     // keeps the row focused on the account rather than the login address.
-    if let Some(plan) = &p.plan {
-        left.push(Span::styled(format!(" ({plan})"), secondary()));
+    // With both Claude and ChatGPT accounts listed, the provider leads it.
+    if let Some(label) = plan_label(p, mixed) {
+        left.push(Span::styled(format!(" ({label})"), secondary()));
     }
     // The last-used time sits inline right after the plan, e.g. "(Team) used 3m
     // ago" — compact, and folded onto the name line to keep the row height low.
@@ -197,7 +200,9 @@ fn detailed_item(p: &Profile, state: Option<&UsageState>, width: usize) -> ListI
 
     // Any status tags stay flushed to the right edge so the warnings stand out.
     let mut tags = Vec::new();
-    if !p.exists {
+    // A ChatGPT account has no directory; a missing auth file just means
+    // "not signed in", which the next tag already says.
+    if !p.exists && p.provider == Provider::Claude {
         tags.push("MISSING DIR");
     }
     if !p.authenticated {
@@ -219,14 +224,25 @@ fn detailed_item(p: &Profile, state: Option<&UsageState>, width: usize) -> ListI
     }
 
     let mut lines = vec![Line::from(spans)];
-    append_usage_lines(&mut lines, state);
+    append_usage_lines(&mut lines, state, p.provider);
     ListItem::new(lines)
+}
+
+/// "(Team)" / "(Claude Team)" / "(ChatGPT Plus)" — the provider is named only
+/// when both kinds of account are on screen.
+fn plan_label(p: &Profile, mixed: bool) -> Option<String> {
+    match (&p.plan, mixed) {
+        (Some(plan), true) => Some(format!("{} {plan}", p.provider.label())),
+        (Some(plan), false) => Some(plan.clone()),
+        (None, true) => Some(p.provider.label().to_string()),
+        (None, false) => None,
+    }
 }
 
 /// A single compact row: `✓ alias  ██░░  25%  3h 36m (2:50pm)`. The alias is
 /// padded to `name_width` so bars align across rows; only the 5-hour window is
 /// shown.
-fn compact_line(p: &Profile, state: Option<&UsageState>, name_width: usize) -> Line<'static> {
+fn compact_line(p: &Profile, state: Option<&UsageState>, name_width: usize, mixed: bool) -> Line<'static> {
     let check = if p.active { "✓ " } else { "  " };
     let mut spans = vec![
         Span::styled(
@@ -243,6 +259,9 @@ fn compact_line(p: &Profile, state: Option<&UsageState>, name_width: usize) -> L
         ),
         Span::raw("  "),
     ];
+    if mixed {
+        spans.push(Span::styled(format!("{:<8}", p.provider.label()), secondary()));
+    }
     spans.extend(compact_usage_spans(state));
     Line::from(spans)
 }
@@ -277,13 +296,22 @@ fn compact_usage_spans(state: Option<&UsageState>) -> Vec<Span<'static>> {
 /// Append the two usage rows (5-hour and 7-day) for a profile, each a labeled
 /// progress bar with its reset time — or loading / unavailable placeholders.
 /// Always adds exactly two lines so every profile has a fixed height.
-fn append_usage_lines(lines: &mut Vec<Line<'static>>, state: Option<&UsageState>) {
+fn append_usage_lines(lines: &mut Vec<Line<'static>>, state: Option<&UsageState>, provider: Provider) {
     let dim = secondary();
     match state {
         Some(UsageState::Ready(u)) | Some(UsageState::Cached(u)) => {
-            lines.push(window_bar_line("5h", u.five_hour.as_ref(), None));
+            let label = |w: Option<&crate::usage::Window>, default: &str| {
+                w.map_or_else(|| default.to_string(), |w| w.label(default))
+            };
+            lines.push(window_bar_line(&label(u.five_hour.as_ref(), "5h"), u.five_hour.as_ref(), None));
             let opus = u.seven_day_opus.as_ref().filter(|w| w.utilization > 0.0);
-            lines.push(window_bar_line("7d", u.seven_day.as_ref(), opus));
+            if provider == Provider::Codex && u.seven_day.is_none() {
+                // ChatGPT plans without a weekly window (e.g. free's single
+                // 30-day one): an empty "7d 0%" bar would be made up.
+                lines.push(Line::from(Span::raw("")));
+            } else {
+                lines.push(window_bar_line(&label(u.seven_day.as_ref(), "7d"), u.seven_day.as_ref(), opus));
+            }
         }
         Some(UsageState::Loading) | None => {
             lines.push(Line::from(Span::styled("     usage …", dim)));
@@ -362,7 +390,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         Mode::Input { action, buffer } => {
             let label = match action {
                 InputAction::Add => "add".to_string(),
-                InputAction::Rename { from } => format!("edit '{from}'"),
+                InputAction::Rename { from, .. } => format!("edit '{from}'"),
             };
             Line::from(vec![
                 Span::styled(format!(" {label} — name: "), Style::default().fg(ACCENT)),
@@ -371,15 +399,23 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled("  (enter ok · esc cancel)", secondary()),
             ])
         }
-        Mode::ConfirmDelete { name } => Line::from(vec![
+        Mode::ConfirmDelete { name, provider } => Line::from(vec![
             Span::styled(format!(" remove '{name}'? "), Style::default().fg(Color::Red)),
-            Span::styled("directory kept  ", secondary()),
+            Span::styled(
+                if *provider == Provider::Claude { "directory kept  " } else { "auth file kept  " },
+                secondary(),
+            ),
             Span::styled("(y confirm · n cancel)", secondary()),
         ]),
-        Mode::ConfirmRelogin { name } => Line::from(vec![
+        Mode::ConfirmRelogin { name, provider } => Line::from(vec![
             Span::styled(format!(" sign in '{name}'? "), Style::default().fg(ACCENT)),
-            Span::styled("re-runs the Claude login  ", secondary()),
+            Span::styled(format!("re-runs the {} login  ", provider.label()), secondary()),
             Span::styled("(y confirm · n cancel)", secondary()),
+        ]),
+        Mode::ChooseProvider { name } => Line::from(vec![
+            Span::styled(format!(" add '{name}' for: "), Style::default().fg(ACCENT)),
+            Span::styled("c Claude · g ChatGPT  ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled("(esc cancel)", secondary()),
         ]),
         Mode::PostAdd { name } => Line::from(vec![
             Span::styled(format!(" added '{name}' "), Style::default().fg(Color::Green)),
@@ -587,5 +623,41 @@ mod tests {
 
         let narrow = Rect { x: 0, y: 0, width: 50, height: 24 };
         assert_eq!(clamp_width(narrow), narrow);
+    }
+
+    #[test]
+    fn mixed_providers_are_labelled_and_chatgpt_windows_use_real_lengths() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::with_roots(dir.path().join("home"), dir.path().join("cfg"));
+        std::fs::create_dir_all(&paths.home).unwrap();
+        std::env::remove_var("PI_CODING_AGENT_DIR");
+        let mut mgr = Manager::load(paths).unwrap();
+        mgr.add("work", None).unwrap();
+        mgr.codex_save_login("gpt", crate::codex::tests::fake_credential("a@x.co", "plus")).unwrap();
+
+        let app = App::new(&mut mgr);
+        let mut terminal = Terminal::new(TestBackend::new(MAX_WIDTH, 10)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let rows = rows(&terminal);
+        if std::env::var_os("SHOW_TUI").is_some() {
+            eprintln!("{}", rows.join("\n"));
+        }
+        let gpt = rows.iter().find(|r| r.contains("gpt")).unwrap();
+        assert!(gpt.contains("(ChatGPT Plus)"), "{gpt}");
+        let work = rows.iter().find(|r| r.contains("work")).unwrap();
+        assert!(work.contains("(Claude)"), "{work}");
+
+        // A free plan's single 30-day window is labelled as such, with no
+        // invented weekly row.
+        let free = crate::usage::Usage {
+            five_hour: Some(crate::usage::Window { utilization: 10.0, resets_at: None, window_secs: Some(2_592_000) }),
+            seven_day: None,
+            seven_day_opus: None,
+        };
+        let mut lines = Vec::new();
+        append_usage_lines(&mut lines, Some(&UsageState::Ready(free)), Provider::Codex);
+        let text = |l: &Line| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+        assert!(text(&lines[0]).contains("30d"), "{}", text(&lines[0]));
+        assert!(text(&lines[1]).trim().is_empty());
     }
 }

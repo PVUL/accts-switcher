@@ -9,7 +9,7 @@ use std::thread;
 use chrono::{DateTime, Local, Utc};
 
 use crate::manager::Manager;
-use crate::profile::Profile;
+use crate::profile::{Profile, Provider};
 use crate::usage::{Usage, UsageCache};
 
 /// Per-profile usage-fetch state, updated as background lookups complete.
@@ -33,9 +33,11 @@ pub enum Mode {
     /// Text entry for adding or renaming.
     Input { action: InputAction, buffer: String },
     /// Awaiting y/n confirmation for a delete.
-    ConfirmDelete { name: String },
-    /// Awaiting y/n confirmation for re-running the Claude sign-in on a profile.
-    ConfirmRelogin { name: String },
+    ConfirmDelete { name: String, provider: Provider },
+    /// Awaiting y/n confirmation for re-running the sign-in on a profile.
+    ConfirmRelogin { name: String, provider: Provider },
+    /// A new account's name was entered; which subscription is it for?
+    ChooseProvider { name: String },
     /// Shown right after adding an account: offer to launch `claude` so the
     /// user can sign the (empty) new profile in. Enter proceeds, Esc skips.
     PostAdd { name: String },
@@ -44,13 +46,14 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputAction {
     Add,
-    Rename { from: String },
+    Rename { from: String, provider: Provider },
 }
 
 /// A sign-in the TUI has queued to run once it has torn down and given the
 /// terminal back — the OAuth flow needs the raw terminal (and a browser).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginLaunch {
+    pub provider: Provider,
     pub name: String,
     /// The profile's own config dir, which `CLAUDE_CONFIG_DIR` is pinned to so
     /// the token lands in this account's slot rather than the active one's.
@@ -67,7 +70,8 @@ pub enum LoginKind {
     /// onboarding and the sign-in together.
     NewProfile,
     /// An existing profile: `claude auth login` — the same OAuth flow `/login`
-    /// runs inside Claude Code — without starting a session first.
+    /// runs inside Claude Code — without starting a session first. For ChatGPT
+    /// both kinds run accts-switcher's own sign-in.
     Relogin,
 }
 
@@ -127,8 +131,8 @@ fn format_interval(secs: u64) -> String {
 
 impl<'m> App<'m> {
     pub fn new(manager: &'m mut Manager) -> Self {
-        let profiles = manager.profiles();
-        let order = profiles.iter().map(|p| p.name.clone()).collect();
+        let profiles = all_profiles(manager);
+        let order = profiles.iter().map(Profile::key).collect();
         let home = manager.paths().home.clone();
         let active_link = manager.paths().active_link();
         let auto_refresh = manager.settings().auto_refresh;
@@ -179,13 +183,13 @@ impl<'m> App<'m> {
         match fresh {
             Some(cache) => {
                 self.last_updated = cache.fetched_at.with_timezone(&Local);
-                let names: Vec<String> = self.profiles.iter().map(|p| p.name.clone()).collect();
-                for name in names {
-                    let state = match cache.profiles.get(&name) {
+                let keys: Vec<String> = self.profiles.iter().map(Profile::key).collect();
+                for key in keys {
+                    let state = match cache.profiles.get(&key) {
                         Some(u) => UsageState::Ready(u.clone()),
                         None => UsageState::Unavailable,
                     };
-                    self.usage.insert(name, state);
+                    self.usage.insert(key, state);
                 }
             }
             None => {
@@ -200,17 +204,29 @@ impl<'m> App<'m> {
 
     /// Kick off a background usage lookup for a profile, if not already tracked.
     fn begin_usage_fetch(&mut self, profile: &Profile) {
-        if self.usage.contains_key(&profile.name) {
+        let key = profile.key();
+        if self.usage.contains_key(&key) {
             return;
         }
         if !profile.exists {
-            self.usage.insert(profile.name.clone(), UsageState::Unavailable);
+            self.usage.insert(key, UsageState::Unavailable);
             return;
         }
-        self.usage.insert(profile.name.clone(), UsageState::Loading);
+        self.usage.insert(key.clone(), UsageState::Loading);
         let tx = self.usage_tx.clone();
-        let name = profile.name.clone();
         let path = profile.path.clone();
+        if profile.provider == Provider::Codex {
+            // The account file *is* the credential store; refresh it under pi's
+            // lock if expired, then ask chatgpt.com.
+            thread::spawn(move || {
+                let state = crate::manager::fresh_credential_at(&path)
+                    .and_then(|c| crate::codex::fetch_usage(&c))
+                    .map_or(UsageState::Unavailable, UsageState::Ready);
+                let _ = tx.send((key, state));
+            });
+            return;
+        }
+        let name = key;
         let home = self.home.clone();
         let link = if profile.active {
             Some(self.active_link.clone())
@@ -270,8 +286,16 @@ impl<'m> App<'m> {
         let _ = self.manager.save_usage_cache(cache);
     }
 
-    pub fn usage(&self, name: &str) -> Option<&UsageState> {
-        self.usage.get(name)
+    /// Usage for a profile, by [`Profile::key`].
+    pub fn usage(&self, key: &str) -> Option<&UsageState> {
+        self.usage.get(key)
+    }
+
+    /// Whether both Claude and ChatGPT accounts are listed (rows then carry a
+    /// provider label).
+    pub fn mixed_providers(&self) -> bool {
+        let first = self.profiles.first().map(|p| p.provider);
+        self.profiles.iter().any(|p| Some(p.provider) != first)
     }
 
     /// True while any usage lookup is still in flight.
@@ -354,20 +378,23 @@ impl<'m> App<'m> {
     /// while preserving the session's display order so the list doesn't
     /// reshuffle when the active profile changes or a profile is added/removed.
     fn rebuild_profiles(&mut self) {
-        let fresh = self.manager.profiles();
+        let fresh = all_profiles(self.manager);
         let mut ordered: Vec<Profile> = Vec::with_capacity(fresh.len());
-        for name in &self.order {
-            if let Some(p) = fresh.iter().find(|p| &p.name == name) {
+        for key in &self.order {
+            if let Some(p) = fresh.iter().find(|p| &p.key() == key) {
                 ordered.push(p.clone());
             }
         }
         // Append profiles added since the session started (in manager order).
         for p in &fresh {
-            if !self.order.contains(&p.name) {
+            if !self.order.contains(&p.key()) {
                 ordered.push(p.clone());
             }
         }
-        self.order = ordered.iter().map(|p| p.name.clone()).collect();
+        // Keep each provider's accounts together (Claude first) even when one
+        // was added mid-session.
+        ordered.sort_by_key(|p| p.provider != Provider::Claude);
+        self.order = ordered.iter().map(Profile::key).collect();
         self.profiles = ordered;
         // Rows are 0..=profiles.len() (row 0 is Refresh); clamp if a profile
         // was removed.
@@ -482,28 +509,36 @@ impl<'m> App<'m> {
     }
 
     pub fn switch_selected(&mut self) {
-        let Some(name) = self.selected_profile().map(|p| p.name.clone()) else {
+        let Some((provider, name)) = self.selected_profile().map(|p| (p.provider, p.name.clone())) else {
             return;
         };
-        match self.manager.switch(&name) {
-            // The symlink is repointed immediately, but sessions/shells that
-            // captured the old account at launch won't follow it — hence the
-            // caveat. It stays until the user moves (select_next/prev clear it).
+        let result = match provider {
+            Provider::Claude => self.manager.switch(&name),
+            Provider::Codex => self.manager.codex_switch(&name),
+        };
+        match result {
+            // The symlink is repointed immediately, but Claude sessions/shells
+            // that captured the old account at launch won't follow it — hence
+            // the caveat. It stays until the user moves (select_next/prev clear
+            // it). pi re-reads auth.json per request, so ChatGPT just follows.
             Ok(()) => {
-                self.status = Some(format!(
-                    "Switched {name} — relaunch Claude in this terminal or start new session."
-                ))
+                self.status = Some(match provider {
+                    Provider::Claude => {
+                        format!("Switched {name} — relaunch Claude in this terminal or start new session.")
+                    }
+                    Provider::Codex => format!("Switched ChatGPT to {name} — pi uses it from its next request."),
+                })
             }
             Err(e) => self.status = Some(format!("Error: {e}")),
         }
         self.reload();
         // The list reorders (active moves to the top); keep the highlight on
         // the profile we just switched to rather than a fixed row index.
-        self.select_by_name(&name);
+        self.select_by_key(&crate::profile::profile_key(provider, &name));
     }
 
-    fn select_by_name(&mut self, name: &str) {
-        if let Some(idx) = self.profiles.iter().position(|p| p.name == name) {
+    fn select_by_key(&mut self, key: &str) {
+        if let Some(idx) = self.profiles.iter().position(|p| p.key() == key) {
             self.selected = idx + 1;
         }
     }
@@ -521,11 +556,11 @@ impl<'m> App<'m> {
             self.status = Some("Select an account to sign in.".to_string());
             return;
         };
-        if !p.exists {
+        if !p.exists && p.provider == Provider::Claude {
             self.status = Some(format!("'{}' has no directory — run doctor first.", p.name));
             return;
         }
-        self.mode = Mode::ConfirmRelogin { name: p.name.clone() };
+        self.mode = Mode::ConfirmRelogin { name: p.name.clone(), provider: p.provider };
     }
 
     /// Confirmed: queue the sign-in and close the TUI so the flow owns the
@@ -533,14 +568,15 @@ impl<'m> App<'m> {
     /// keyed to the profile's own directory, so re-logging an account in doesn't
     /// mean switching to it.
     pub fn confirm_relogin(&mut self) {
-        let Mode::ConfirmRelogin { name } = self.mode.clone() else {
+        let Mode::ConfirmRelogin { name, provider } = self.mode.clone() else {
             return;
         };
         self.mode = Mode::Normal;
-        let Some(p) = self.profiles.iter().find(|p| p.name == name) else {
+        let Some(p) = self.profiles.iter().find(|p| p.provider == provider && p.name == name) else {
             return;
         };
         self.launch_login = Some(LoginLaunch {
+            provider,
             name,
             // The bound account first: when a profile is signed into the wrong
             // one, the account we want back is the bound one, not the live one.
@@ -561,7 +597,7 @@ impl<'m> App<'m> {
     pub fn begin_rename(&mut self) {
         if let Some(p) = self.selected_profile() {
             self.mode = Mode::Input {
-                action: InputAction::Rename { from: p.name.clone() },
+                action: InputAction::Rename { from: p.name.clone(), provider: p.provider },
                 buffer: p.name.clone(),
             };
         }
@@ -569,7 +605,7 @@ impl<'m> App<'m> {
 
     pub fn begin_delete(&mut self) {
         if let Some(p) = self.selected_profile() {
-            self.mode = Mode::ConfirmDelete { name: p.name.clone() };
+            self.mode = Mode::ConfirmDelete { name: p.name.clone(), provider: p.provider };
         }
     }
 
@@ -596,10 +632,49 @@ impl<'m> App<'m> {
         };
         let name = buffer.trim().to_string();
         match action {
-            InputAction::Add => match self.manager.add(&name, None) {
+            // Validate now (keeping the input open on a bad name); which
+            // subscription it's for is asked next.
+            InputAction::Add => match crate::profile::validate_name(&name) {
+                Ok(()) => {
+                    self.status = None;
+                    self.mode = Mode::ChooseProvider { name };
+                }
+                Err(e) => self.status = Some(format!("Error: {e}")),
+            },
+            InputAction::Rename { from, provider } => {
+                let result = match provider {
+                    Provider::Claude => self.manager.rename(&from, &name),
+                    Provider::Codex => self.manager.codex_rename(&from, &name),
+                };
+                match result {
+                    Ok(()) => {
+                        self.status = Some(format!("Renamed to '{name}'."));
+                        self.mode = Mode::Normal;
+                        self.reload();
+                        self.select_by_key(&crate::profile::profile_key(provider, &name));
+                    }
+                    // Keep the input open so the user can fix the name.
+                    Err(e) => self.status = Some(format!("Error: {e}")),
+                }
+            }
+        }
+    }
+
+    /// Answer the "which subscription?" prompt for a new account.
+    ///
+    /// Claude: create the profile dir now and offer to run `claude` (as
+    /// before). ChatGPT: an account without a login is meaningless, so nothing
+    /// is created yet — the TUI closes and runs the sign-in, which creates the
+    /// account on success.
+    pub fn choose_add_provider(&mut self, provider: Provider) {
+        let Mode::ChooseProvider { name } = self.mode.clone() else {
+            return;
+        };
+        match provider {
+            Provider::Claude => match self.manager.add(&name, None) {
                 Ok(_) => {
                     self.reload();
-                    self.select_by_name(&name);
+                    self.select_by_key(&name);
                     // A fresh profile has no login state; offer to run `claude`
                     // so the user can sign it in right away.
                     self.status = Some(format!(
@@ -607,19 +682,27 @@ impl<'m> App<'m> {
                     ));
                     self.mode = Mode::PostAdd { name };
                 }
-                // Keep the input open so the user can fix the name.
-                Err(e) => self.status = Some(format!("Error: {e}")),
-            },
-            InputAction::Rename { from } => match self.manager.rename(&from, &name) {
-                Ok(()) => {
-                    self.status = Some(format!("Renamed to '{name}'."));
+                Err(e) => {
+                    self.status = Some(format!("Error: {e}"));
                     self.mode = Mode::Normal;
-                    self.reload();
-                    self.select_by_name(&name);
                 }
-                // Keep the input open so the user can fix the name.
-                Err(e) => self.status = Some(format!("Error: {e}")),
             },
+            Provider::Codex => {
+                if self.profiles.iter().any(|p| p.provider == Provider::Codex && p.name == name) {
+                    self.status = Some(format!("Error: a ChatGPT account named '{name}' already exists"));
+                    self.mode = Mode::Normal;
+                    return;
+                }
+                self.launch_login = Some(LoginLaunch {
+                    provider,
+                    dir: self.manager.codex_account_file(&name),
+                    name,
+                    email: None,
+                    kind: LoginKind::NewProfile,
+                });
+                self.mode = Mode::Normal;
+                self.should_quit = true;
+            }
         }
     }
 
@@ -633,8 +716,9 @@ impl<'m> App<'m> {
         // what this terminal uses next; then hand its dir to the launcher.
         let _ = self.manager.switch(&name);
         self.reload();
-        if let Some(p) = self.profiles.iter().find(|p| p.name == name) {
+        if let Some(p) = self.profiles.iter().find(|p| p.provider == Provider::Claude && p.name == name) {
             self.launch_login = Some(LoginLaunch {
+                provider: Provider::Claude,
                 name,
                 dir: p.path.clone(),
                 email: None,
@@ -660,16 +744,30 @@ impl<'m> App<'m> {
 
     /// Confirm a pending delete (does not purge the directory).
     pub fn confirm_delete(&mut self) {
-        let Mode::ConfirmDelete { name } = self.mode.clone() else {
+        let Mode::ConfirmDelete { name, provider } = self.mode.clone() else {
             return;
         };
-        match self.manager.remove(&name, false) {
-            Ok(()) => self.status = Some(format!("Removed '{name}' (directory kept).")),
+        let result = match provider {
+            Provider::Claude => self.manager.remove(&name, false),
+            Provider::Codex => self.manager.codex_remove(&name, false),
+        };
+        match result {
+            Ok(()) => {
+                let kept = if provider == Provider::Claude { "directory" } else { "auth file" };
+                self.status = Some(format!("Removed '{name}' ({kept} kept)."));
+            }
             Err(e) => self.status = Some(format!("Error: {e}")),
         }
         self.mode = Mode::Normal;
         self.reload();
     }
+}
+
+/// Claude accounts, then ChatGPT accounts, each in the manager's display order.
+fn all_profiles(manager: &Manager) -> Vec<Profile> {
+    let mut all = manager.profiles();
+    all.extend(manager.codex_profiles());
+    all
 }
 
 #[cfg(test)]
@@ -696,6 +794,7 @@ mod tests {
             app.input_push(c);
         }
         app.commit_input();
+        app.choose_add_provider(Provider::Claude);
         assert_eq!(app.profiles().len(), 1);
         assert!(app.profiles()[0].active, "first profile auto-activates");
 
@@ -705,6 +804,7 @@ mod tests {
             app.input_push(c);
         }
         app.commit_input();
+        app.choose_add_provider(Provider::Claude);
         assert_eq!(app.profiles().len(), 2);
 
         // Navigate and switch (row 0 is Refresh, so profiles start at row 1).
@@ -716,7 +816,8 @@ mod tests {
         app.begin_rename();
         app.input_backspace();
         app.input_push('X');
-        app.commit_input(); // personal -> personaX
+        app.commit_input();
+        app.choose_add_provider(Provider::Claude); // personal -> personaX
         assert!(app.profiles().iter().any(|p| p.name == "personaX"));
 
         // Delete (kept dir).
@@ -737,6 +838,7 @@ mod tests {
             app.input_push(c);
         }
         app.commit_input();
+        app.choose_add_provider(Provider::Claude);
 
         // The add lands in the post-add prompt, not straight back to Normal.
         assert!(matches!(app.mode, Mode::PostAdd { .. }));
@@ -762,6 +864,7 @@ mod tests {
                 app.input_push(ch);
             }
             app.commit_input();
+        app.choose_add_provider(Provider::Claude);
             app.skip_login();
         }
         // Bind "personal" to an account so the login page can be pre-populated.
@@ -775,7 +878,7 @@ mod tests {
 
         // Asking for a re-login prompts first and queues nothing yet.
         app.begin_relogin();
-        assert_eq!(app.mode, Mode::ConfirmRelogin { name: "personal".to_string() });
+        assert_eq!(app.mode, Mode::ConfirmRelogin { name: "personal".to_string(), provider: Provider::Claude });
         assert!(app.take_launch_login().is_none(), "nothing queued until confirmed");
 
         app.confirm_relogin();
@@ -801,6 +904,7 @@ mod tests {
             app.input_push(ch);
         }
         app.commit_input();
+        app.choose_add_provider(Provider::Claude);
         app.skip_login();
 
         // On the header row there's no account to sign in.
@@ -825,6 +929,7 @@ mod tests {
                 app.input_push(c);
             }
             app.commit_input();
+        app.choose_add_provider(Provider::Claude);
             if name == "work" {
                 app.continue_to_login();
                 app.should_quit = false;
@@ -852,6 +957,7 @@ mod tests {
                 app.input_push(ch);
             }
             app.commit_input();
+        app.choose_add_provider(Provider::Claude);
         }
 
         // Select the non-active profile: the first Enter switches to it.
@@ -878,6 +984,7 @@ mod tests {
                     app.input_push(ch);
                 }
                 app.commit_input();
+        app.choose_add_provider(Provider::Claude);
             }
             // Make "b" the active profile.
             app.selected = app.profiles().iter().position(|p| p.name == "b").unwrap() + 1;
@@ -900,6 +1007,7 @@ mod tests {
                 app.input_push(ch);
             }
             app.commit_input();
+        app.choose_add_provider(Provider::Claude);
         }
         let before: Vec<String> = app.profiles().iter().map(|p| p.name.clone()).collect();
 
@@ -924,6 +1032,7 @@ mod tests {
                 app.input_push(ch);
             }
             app.commit_input();
+        app.choose_add_provider(Provider::Claude);
 
             // Focus starts on the header toggle; no profile is selected there.
             app.selected = 0;
@@ -1011,6 +1120,7 @@ mod tests {
             app.input_push(ch);
         }
         app.commit_input();
+        app.choose_add_provider(Provider::Claude);
 
         // Just-loaded data is fresh, so a manual refresh is rate-limited.
         app.manual_refresh();
@@ -1039,6 +1149,7 @@ mod tests {
             app.input_push(ch);
         }
         app.commit_input();
+        app.choose_add_provider(Provider::Claude);
 
         // A lookup that succeeded but returned no windows renders as an empty
         // 0% bar for both rows — there's nothing to protect, so it should bypass
@@ -1078,7 +1189,95 @@ mod tests {
         app.input_push('d');
         app.input_push('/');
         app.commit_input();
+        app.choose_add_provider(Provider::Claude);
         assert!(matches!(app.mode, Mode::Input { .. }), "stays in input on error");
         assert!(app.status.as_deref().unwrap().starts_with("Error"));
+    }
+
+    fn seed_codex(mgr: &mut Manager, name: &str, email: &str) {
+        mgr.codex_save_login(name, crate::codex::tests::fake_credential(email, "plus")).unwrap();
+    }
+
+    #[test]
+    fn codex_accounts_list_after_claude_and_switch_independently() {
+        let dir = tempdir().unwrap();
+        let mut mgr = manager(dir.path());
+        std::env::remove_var("PI_CODING_AGENT_DIR");
+        mgr.add("work", None).unwrap();
+        mgr.add("personal", None).unwrap();
+        seed_codex(&mut mgr, "gpt-a", "a@x.co");
+        seed_codex(&mut mgr, "gpt-b", "b@x.co");
+
+        let mut app = App::new(&mut mgr);
+        assert!(app.mixed_providers());
+        let providers: Vec<Provider> = app.profiles().iter().map(|p| p.provider).collect();
+        assert_eq!(providers, vec![Provider::Claude, Provider::Claude, Provider::Codex, Provider::Codex]);
+
+        // Switching ChatGPT leaves the Claude active account alone.
+        app.selected = app.profiles().iter().position(|p| p.name == "gpt-b").unwrap() + 1;
+        app.switch_selected();
+        let active = |app: &App, n: &str| app.profiles().iter().find(|p| p.name == n).unwrap().active;
+        assert!(active(&app, "gpt-b") && !active(&app, "gpt-a"));
+        assert!(active(&app, "work"), "Claude untouched");
+        assert!(app.status.as_deref().unwrap().contains("ChatGPT"));
+        assert_eq!(app.selected_profile().unwrap().name, "gpt-b", "highlight follows the switch");
+    }
+
+    #[test]
+    fn adding_a_chatgpt_account_queues_sign_in_without_creating_it() {
+        let dir = tempdir().unwrap();
+        let mut mgr = manager(dir.path());
+        mgr.add("work", None).unwrap();
+        let mut app = App::new(&mut mgr);
+
+        app.begin_add();
+        for c in "plus".chars() {
+            app.input_push(c);
+        }
+        app.commit_input();
+        assert_eq!(app.mode, Mode::ChooseProvider { name: "plus".into() });
+        app.choose_add_provider(Provider::Codex);
+        assert!(app.should_quit, "sign-in needs the terminal");
+        let launch = app.take_launch_login().unwrap();
+        assert_eq!((launch.provider, launch.name.as_str()), (Provider::Codex, "plus"));
+        assert!(!app.profiles().iter().any(|p| p.provider == Provider::Codex), "created only on success");
+    }
+
+    #[test]
+    fn invalid_add_name_is_caught_before_the_provider_prompt() {
+        let dir = tempdir().unwrap();
+        let mut mgr = manager(dir.path());
+        let mut app = App::new(&mut mgr);
+        app.begin_add();
+        for c in "bad name".chars() {
+            app.input_push(c);
+        }
+        app.commit_input();
+        assert!(matches!(app.mode, Mode::Input { .. }));
+    }
+
+    #[test]
+    fn chatgpt_relogin_and_delete_dispatch_by_provider() {
+        let dir = tempdir().unwrap();
+        let mut mgr = manager(dir.path());
+        mgr.add("work", None).unwrap();
+        seed_codex(&mut mgr, "gpt-a", "a@x.co");
+        seed_codex(&mut mgr, "gpt-b", "b@x.co");
+        let mut app = App::new(&mut mgr);
+
+        app.selected = app.profiles().iter().position(|p| p.name == "gpt-a").unwrap() + 1;
+        app.begin_relogin();
+        assert_eq!(app.mode, Mode::ConfirmRelogin { name: "gpt-a".into(), provider: Provider::Codex });
+        app.confirm_relogin();
+        let launch = app.take_launch_login().unwrap();
+        assert_eq!(launch.provider, Provider::Codex);
+        assert_eq!(launch.email.as_deref(), Some("a@x.co"));
+        app.should_quit = false;
+
+        app.selected = app.profiles().iter().position(|p| p.name == "gpt-b").unwrap() + 1;
+        app.begin_delete();
+        app.confirm_delete();
+        assert!(!app.profiles().iter().any(|p| p.name == "gpt-b"));
+        assert!(app.profiles().iter().any(|p| p.name == "work"), "Claude profile untouched");
     }
 }

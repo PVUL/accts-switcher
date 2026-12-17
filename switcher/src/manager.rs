@@ -18,7 +18,7 @@ use crate::profile::{validate_name, Profile};
 use crate::symlink;
 
 mod codex;
-pub use codex::{fresh_credential_at, LoginOutcome};
+pub use codex::fresh_credential_at;
 
 pub struct Manager {
     paths: Paths,

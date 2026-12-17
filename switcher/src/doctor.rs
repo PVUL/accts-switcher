@@ -26,7 +26,7 @@ use crate::manager::Manager;
 use crate::profile::Profile;
 use crate::usage::{self, EnvToken};
 
-/// Environment variable that suppresses the automatic launch wizard.
+// (`ACCTS_SWITCHER_NO_WIZARD`, read via `paths::env_var`, suppresses the automatic launch wizard.)
 
 const OK: &str = "\u{2713}"; // ✓
 const WARN: &str = "!";

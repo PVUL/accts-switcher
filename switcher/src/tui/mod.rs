@@ -16,12 +16,15 @@ use crate::error::Result;
 use crate::manager::Manager;
 
 use app::{App, LoginKind, LoginLaunch, Mode};
+use crate::profile::Provider;
 use ui::{CHROME_LINES, COMPACT_ROWS_PER_PROFILE, ROWS_PER_PROFILE};
 
 /// Entry point from `main` when no subcommand is given.
 pub fn run(manager: &mut Manager) -> Result<()> {
-    if manager.profiles().is_empty() {
-        eprintln!("No profiles yet. Add one with:  accts-switcher add <name>");
+    if manager.profiles().is_empty() && manager.codex_profiles().is_empty() {
+        eprintln!("No accounts yet. Add one with:");
+        eprintln!("  accts-switcher add <name>           (Claude)");
+        eprintln!("  accts-switcher codex login <name>   (ChatGPT)");
         return Ok(());
     }
 
@@ -47,8 +50,19 @@ pub fn run(manager: &mut Manager) -> Result<()> {
     }
     // Once the TUI is fully torn down (raw mode off, viewport cleared), run any
     // sign-in the user asked for — a just-added account, or a re-login.
-    if let Some(launch) = app.take_launch_login() {
-        launch_claude_login(&launch, &home);
+    let launch = app.take_launch_login();
+    drop(app);
+    match launch {
+        Some(l) if l.provider == Provider::Claude => launch_claude_login(&l, &home),
+        Some(l) => {
+            // accts-switcher runs the ChatGPT sign-in itself (no CLI to hand
+            // off to); the account is created/updated only if it succeeds.
+            let method = crate::codex_oauth::Method::default_for_env();
+            if let Err(e) = crate::commands::codex_login(manager, &l.name, method) {
+                eprintln!("accts-switcher: ChatGPT sign-in for '{}' failed: {e}", l.name);
+            }
+        }
+        None => {}
     }
     Ok(())
 }
@@ -191,6 +205,14 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::ConfirmDelete { .. } => handle_confirm(app, key, App::confirm_delete),
         Mode::ConfirmRelogin { .. } => handle_confirm(app, key, App::confirm_relogin),
         Mode::PostAdd { .. } => handle_post_add(app, key),
+        Mode::ChooseProvider { .. } => match key.code {
+            KeyCode::Char('c') | KeyCode::Char('C') => app.choose_add_provider(Provider::Claude),
+            KeyCode::Char('g') | KeyCode::Char('G') | KeyCode::Char('o') | KeyCode::Char('O') => {
+                app.choose_add_provider(Provider::Codex)
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => app.cancel(),
+            _ => {}
+        },
     }
 }
 
