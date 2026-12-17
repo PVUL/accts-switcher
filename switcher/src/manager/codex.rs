@@ -92,6 +92,7 @@ impl Manager {
     /// token refresh. The first ChatGPT account becomes active automatically.
     pub fn codex_save_login(&mut self, name: &str, cred: Credential) -> Result<LoginOutcome> {
         validate_name(name)?;
+        self.sync_from_disk()?;
         let cp = self.codex_paths();
         let file = cp.account_file(name);
         let created = !self.meta.codex.contains(name);
@@ -144,6 +145,7 @@ impl Manager {
     /// provider's credential we refuse and point at `codex adopt`, so nothing a
     /// user set up by hand is ever silently dropped.
     pub fn codex_switch(&mut self, name: &str) -> Result<()> {
+        self.sync_from_disk()?;
         if !self.meta.codex.contains(name) {
             return Err(Error::UnknownProfile(name.to_string()));
         }
@@ -191,6 +193,7 @@ impl Manager {
     /// whatever it holds — a ChatGPT login and any other providers' keys.
     pub fn codex_adopt(&mut self, name: &str) -> Result<Profile> {
         validate_name(name)?;
+        self.sync_from_disk()?;
         if self.meta.codex.contains(name) {
             return Err(Error::DuplicateProfile(name.to_string()));
         }
@@ -239,6 +242,7 @@ impl Manager {
     /// Rename an account (moves its file; re-points pi if it was active).
     pub fn codex_rename(&mut self, old: &str, new: &str) -> Result<()> {
         validate_name(new)?;
+        self.sync_from_disk()?;
         if !self.meta.codex.contains(old) {
             return Err(Error::UnknownProfile(old.to_string()));
         }
@@ -273,6 +277,7 @@ impl Manager {
     /// the login). Removing the active account moves pi to another one; the
     /// last active account can't be removed, matching Claude profiles.
     pub fn codex_remove(&mut self, name: &str, purge: bool) -> Result<()> {
+        self.sync_from_disk()?;
         if !self.meta.codex.contains(name) {
             return Err(Error::UnknownProfile(name.to_string()));
         }
@@ -281,6 +286,8 @@ impl Manager {
             return Err(Error::CannotDeleteLastActive);
         }
         self.meta.codex.profiles.retain(|p| p.name != name);
+        // Persist before switching: codex_switch() re-syncs from disk first.
+        self.save()?;
         if was_active {
             let next = self.meta.codex.profiles[0].name.clone();
             self.codex_switch(&next)?;
@@ -477,5 +484,28 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["profiles"].as_array().unwrap().len(), 1, "Claude list untouched");
         assert_eq!(v["openaiCodex"]["profiles"][0]["name"], "work");
+    }
+
+    #[test]
+    fn a_stale_manager_cannot_clobber_a_concurrent_sign_in() {
+        // The bug this guards: pi's footer runs `usage`, which loads
+        // profiles.json, spends seconds on the network, then saves — wiping a
+        // ChatGPT account signed in meanwhile.
+        let home = tempfile::tempdir().unwrap();
+        let mut stale = mgr(home.path()); // loaded before the sign-in
+        let mut other = mgr(home.path());
+        other.codex_save_login("a", fake_credential("a@x.co", "plus")).unwrap();
+
+        stale
+            .save_usage_cache(crate::usage::UsageCache { fetched_at: chrono::Utc::now(), profiles: Default::default() })
+            .unwrap();
+        stale.set_compact(true).unwrap();
+        stale.add("work", None).unwrap();
+
+        let fresh = mgr(home.path());
+        assert_eq!(fresh.codex_profiles().len(), 1, "sign-in survived the stale writers");
+        assert_eq!(fresh.profiles().len(), 1);
+        assert!(fresh.settings().compact);
+        assert_eq!(stale.codex_profiles().len(), 1, "the stale manager caught up too");
     }
 }

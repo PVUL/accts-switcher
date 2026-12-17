@@ -29,15 +29,35 @@ impl Manager {
     /// Load state from disk and reconcile the cached active name with the
     /// symlink (which always wins).
     pub fn load(paths: Paths) -> Result<Self> {
-        let mut meta = Metadata::load(&paths.metadata_file())?;
-        let active = Self::active_name_from_link(&paths, &meta);
-        if meta.active != active {
-            meta.active = active;
-        }
-        let mut mgr = Self { paths, meta };
-        // Same rule for ChatGPT: pi's auth.json symlink wins over the cache.
-        mgr.meta.codex.active = mgr.codex_active_from_link();
+        let meta = Metadata::load(&paths.metadata_file())?;
+        let mut mgr = Self { paths, meta: Metadata::default() };
+        mgr.absorb(meta);
         Ok(mgr)
+    }
+
+    /// Adopt `meta` as current, re-deriving both active names from their
+    /// symlinks (which always win over the cached names).
+    fn absorb(&mut self, meta: Metadata) {
+        self.meta = meta;
+        self.meta.active = Self::active_name_from_link(&self.paths, &self.meta);
+        // Same rule for ChatGPT: pi's auth.json symlink wins over the cache.
+        self.meta.codex.active = self.codex_active_from_link();
+    }
+
+    /// Re-read `profiles.json` before a mutation, so a long-lived manager (the
+    /// TUI) applies its change on top of whatever other processes saved since
+    /// it loaded, rather than writing back its stale copy.
+    fn sync_from_disk(&mut self) -> Result<()> {
+        let meta = Metadata::load(&self.paths.metadata_file())?;
+        self.absorb(meta);
+        Ok(())
+    }
+
+    /// Change only some fields, on the latest on-disk state (see [`Metadata::update`]).
+    fn update(&mut self, f: impl FnOnce(&mut Metadata)) -> Result<()> {
+        let latest = Metadata::update(&self.paths.metadata_file(), f)?;
+        self.absorb(latest);
+        Ok(())
     }
 
     pub fn paths(&self) -> &Paths {
@@ -51,14 +71,12 @@ impl Manager {
 
     /// Persist the auto-refresh preference.
     pub fn set_auto_refresh(&mut self, on: bool) -> Result<()> {
-        self.meta.settings.auto_refresh = on;
-        self.save()
+        self.update(|m| m.settings.auto_refresh = on)
     }
 
     /// Persist the compact (minimal) view preference.
     pub fn set_compact(&mut self, on: bool) -> Result<()> {
-        self.meta.settings.compact = on;
-        self.save()
+        self.update(|m| m.settings.compact = on)
     }
 
     /// The last persisted usage snapshot, if any.
@@ -68,8 +86,7 @@ impl Manager {
 
     /// Persist a fresh usage snapshot for reuse by later sessions.
     pub fn save_usage_cache(&mut self, cache: crate::usage::UsageCache) -> Result<()> {
-        self.meta.usage_cache = Some(cache);
-        self.save()
+        self.update(|m| m.usage_cache = Some(cache))
     }
 
     /// Determine the active profile name by resolving the symlink target and
@@ -195,6 +212,7 @@ impl Manager {
     /// profile added automatically becomes active.
     pub fn add(&mut self, name: &str, custom_path: Option<&Path>) -> Result<Profile> {
         validate_name(name)?;
+        self.sync_from_disk()?;
         if self.meta.contains(name) {
             return Err(Error::DuplicateProfile(name.to_string()));
         }
@@ -228,6 +246,7 @@ impl Manager {
     /// adopted with `activate`) becomes active.
     pub fn adopt(&mut self, name: &str, path: &Path, activate: bool) -> Result<Profile> {
         validate_name(name)?;
+        self.sync_from_disk()?;
         if self.meta.contains(name) {
             return Err(Error::DuplicateProfile(name.to_string()));
         }
@@ -345,6 +364,7 @@ impl Manager {
     /// — and thus the setup wizard and `adopt --scan` — skips them from now on.
     /// Used when the user declines an adoption prompt so it is not asked again.
     pub fn ignore_candidates(&mut self, paths: &[PathBuf]) -> Result<()> {
+        self.sync_from_disk()?;
         for path in paths {
             let stored = self.paths.contract(path);
             if !self.meta.ignored.contains(&stored) {
@@ -376,6 +396,7 @@ impl Manager {
 
     /// Switch the active profile by repointing the symlink atomically.
     pub fn switch(&mut self, name: &str) -> Result<()> {
+        self.sync_from_disk()?;
         let meta = self
             .meta
             .find(name)
@@ -395,6 +416,7 @@ impl Manager {
     /// re-pointed if the profile was active.
     pub fn rename(&mut self, old: &str, new: &str) -> Result<()> {
         validate_name(new)?;
+        self.sync_from_disk()?;
         if !self.meta.contains(old) {
             return Err(Error::UnknownProfile(old.to_string()));
         }
@@ -434,6 +456,7 @@ impl Manager {
     /// `purge` is set. If the removed profile was active, activation moves to
     /// another profile when one exists.
     pub fn remove(&mut self, name: &str, purge: bool) -> Result<()> {
+        self.sync_from_disk()?;
         let meta = self
             .meta
             .find(name)
@@ -450,6 +473,8 @@ impl Manager {
         }
 
         self.meta.profiles.retain(|p| p.name != name);
+        // Persist before switching: switch() re-syncs from disk first.
+        self.save()?;
 
         if was_active {
             // Fall back to the first remaining profile.
@@ -489,7 +514,9 @@ impl Manager {
     }
 
     fn save(&self) -> Result<()> {
-        self.meta.save(&self.paths.metadata_file())
+        let path = self.paths.metadata_file();
+        let _lock = crate::metadata::lock(&path);
+        self.meta.save(&path)
     }
 }
 

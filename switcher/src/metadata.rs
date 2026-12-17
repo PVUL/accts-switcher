@@ -133,6 +133,19 @@ impl Metadata {
         }
     }
 
+    /// Read-modify-write: under a lock, load the *latest* file, apply `f`, and
+    /// save. For writers that run long after they loaded (a usage refresh that
+    /// spent seconds on the network, a TUI left open), so they change only
+    /// their own fields instead of writing back a stale copy over whatever
+    /// another process saved meanwhile (e.g. a sign-in).
+    pub fn update(path: &Path, f: impl FnOnce(&mut Metadata)) -> Result<Metadata> {
+        let _lock = lock(path);
+        let mut meta = Self::load(path)?;
+        f(&mut meta);
+        meta.save(path)?;
+        Ok(meta)
+    }
+
     /// Persist metadata atomically (write to a temp file, then rename).
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
@@ -155,6 +168,16 @@ impl Metadata {
     pub fn contains(&self, name: &str) -> bool {
         self.profiles.iter().any(|p| p.name == name)
     }
+}
+
+/// Best-effort lock on `profiles.json` (the same mkdir-lock pi uses for its
+/// auth file). Proceeds unlocked if it can't be had quickly — a stuck lock
+/// must never wedge the tool.
+pub fn lock(path: &Path) -> Option<crate::codex::FileLock> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    crate::codex::FileLock::acquire(path, std::time::Duration::from_secs(2)).ok()
 }
 
 #[cfg(test)]
