@@ -753,7 +753,7 @@ impl<'m> App<'m> {
         };
         match result {
             Ok(()) => {
-                let kept = if provider == Provider::Claude { "directory" } else { "auth file" };
+                let kept = if provider == Provider::Claude { "directory" } else { "login" };
                 self.status = Some(format!("Removed '{name}' ({kept} kept)."));
             }
             Err(e) => self.status = Some(format!("Error: {e}")),

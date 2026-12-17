@@ -390,9 +390,9 @@ fn codex_adopt_list_switch_round_trip() {
     // A second account (as if signed in via the TUI) — seed its file + metadata.
     let second = h.config.join("openai-codex").join("pro.auth.json");
     std::fs::write(&second, cred("pro@x.co", "pro")).unwrap();
-    let meta_path = h.config.join("profiles.json");
+    let meta_path = h.config.join("openai-codex").join("accounts.json");
     let mut meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
-    meta["openaiCodex"]["profiles"].as_array_mut().unwrap().push(serde_json::json!({"name":"pro","email":"pro@x.co"}));
+    meta["profiles"].as_array_mut().unwrap().push(serde_json::json!({"name":"pro","email":"pro@x.co"}));
     std::fs::write(&meta_path, meta.to_string()).unwrap();
 
     let list = codex_run(&h, &["list", "--json"]);

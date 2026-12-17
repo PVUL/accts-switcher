@@ -39,7 +39,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let tmp = temp_sibling(path);
-    fs::write(&tmp, bytes)?;
+    // A failed write (e.g. disk full) must not strand the temp file: the box
+    // once accumulated ~1.9k empty `.profiles.json.tmp.<pid>` this way.
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(e) => {

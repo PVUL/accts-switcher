@@ -43,6 +43,29 @@ impl Manager {
         self.meta.codex.contains(&name).then_some(name)
     }
 
+    /// Register any `<name>.auth.json` in the accounts dir that holds a ChatGPT
+    /// login but has no metadata entry. In memory only; it's persisted with
+    /// the next save.
+    pub(super) fn adopt_orphan_codex_files(&mut self) {
+        let cp = self.codex_paths();
+        let Ok(entries) = fs::read_dir(&cp.accounts_dir) else {
+            return;
+        };
+        let mut found: Vec<CodexProfileMeta> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = cp.name_for_file(&e.path())?;
+                if validate_name(&name).is_err() || self.meta.codex.contains(&name) {
+                    return None;
+                }
+                let cred = codex::read_credential(&e.path())?;
+                Some(CodexProfileMeta { name, email: cred.identity().email })
+            })
+            .collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        self.meta.codex.profiles.extend(found);
+    }
+
     /// ChatGPT accounts, display-ordered like Claude's: active first, then most
     /// recently used.
     pub fn codex_profiles(&self) -> Vec<Profile> {
@@ -273,9 +296,11 @@ impl Manager {
         self.save()
     }
 
-    /// Stop managing an account. Its auth file stays unless `purge` (it holds
-    /// the login). Removing the active account moves pi to another one; the
-    /// last active account can't be removed, matching Claude profiles.
+    /// Stop managing an account. Without `purge` its login is kept on disk but
+    /// moved aside to `<name>.auth.json.removed` — left in place it would be
+    /// recovered as an account again (see `adopt_orphan_codex_files`). Removing
+    /// the active account first re-points pi at another one; the last active
+    /// account can't be removed, matching Claude profiles.
     pub fn codex_remove(&mut self, name: &str, purge: bool) -> Result<()> {
         self.sync_from_disk()?;
         if !self.meta.codex.contains(name) {
@@ -286,15 +311,25 @@ impl Manager {
             return Err(Error::CannotDeleteLastActive);
         }
         self.meta.codex.profiles.retain(|p| p.name != name);
-        // Persist before switching: codex_switch() re-syncs from disk first.
-        self.save()?;
+        let cp = self.codex_paths();
         if was_active {
+            // Move pi off this file before it goes anywhere.
             let next = self.meta.codex.profiles[0].name.clone();
-            self.codex_switch(&next)?;
+            let next_file = cp.account_file(&next);
+            if !next_file.exists() {
+                codex::write_auth_doc(&next_file, &serde_json::Map::new())?;
+            }
+            symlink::atomic_symlink(&next_file, &cp.auth_link())?;
+            self.meta.codex.active = Some(next);
         }
-        if purge {
-            let file = self.codex_paths().account_file(name);
-            let _ = fs::remove_file(&file);
+        let file = cp.account_file(name);
+        if file.exists() {
+            let _lock = FileLock::acquire(&file, Duration::from_secs(5))?;
+            if purge {
+                fs::remove_file(&file)?;
+            } else {
+                fs::rename(&file, removed_file(&file))?;
+            }
         }
         self.save()
     }
@@ -313,6 +348,13 @@ impl Manager {
     pub fn codex_account_file(&self, name: &str) -> PathBuf {
         self.codex_paths().account_file(name)
     }
+}
+
+/// Where a removed (not purged) account's login is kept.
+pub fn removed_file(account_file: &std::path::Path) -> PathBuf {
+    let mut name = account_file.file_name().unwrap_or_default().to_os_string();
+    name.push(".removed");
+    account_file.with_file_name(name)
 }
 
 /// [`Manager::codex_fresh_credential`] for a known file — callable from a
@@ -367,6 +409,10 @@ mod tests {
 
         let p = m.codex_active().unwrap();
         assert_eq!((p.name.as_str(), p.plan.as_deref()), ("plus", Some("Plus")));
+        // A separate process (the next CLI call) sees it too.
+        let reloaded = mgr(home.path());
+        assert_eq!(reloaded.codex_profiles().len(), 1, "persisted to profiles.json");
+        assert_eq!(reloaded.codex_active().unwrap().name, "plus");
         assert!(p.authenticated && p.provider == Provider::Codex);
         assert_eq!(p.key(), "openai-codex/plus");
     }
@@ -460,6 +506,12 @@ mod tests {
         assert_eq!(m.codex_active().unwrap().name, "b");
         assert!(!m.codex_account_file("alpha").exists(), "purged");
         assert!(matches!(m.codex_remove("b", false), Err(Error::CannotDeleteLastActive)));
+
+        // A plain remove keeps the login aside, and it isn't resurrected.
+        m.codex_save_login("c", fake_credential("c@x.co", "plus")).unwrap();
+        m.codex_remove("c", false).unwrap();
+        assert!(removed_file(&m.codex_account_file("c")).is_file());
+        assert!(!mgr(home.path()).codex_profiles().iter().any(|p| p.name == "c"));
     }
 
     #[test]
@@ -483,7 +535,9 @@ mod tests {
         let raw = fs::read_to_string(home.path().join(".config/accts-switcher/profiles.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["profiles"].as_array().unwrap().len(), 1, "Claude list untouched");
-        assert_eq!(v["openaiCodex"]["profiles"][0]["name"], "work");
+        assert!(v.get("openaiCodex").is_none(), "ChatGPT list lives in its own file");
+        let codex = fs::read_to_string(home.path().join(".config/accts-switcher/openai-codex/accounts.json")).unwrap();
+        assert!(codex.contains("\"work\""));
     }
 
     #[test]
@@ -507,5 +561,22 @@ mod tests {
         assert_eq!(fresh.profiles().len(), 1);
         assert!(fresh.settings().compact);
         assert_eq!(stale.codex_profiles().len(), 1, "the stale manager caught up too");
+    }
+
+    #[test]
+    fn signed_in_account_files_without_metadata_are_recovered() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = mgr(home.path());
+        m.codex_save_login("gpt", fake_credential("a@x.co", "plus")).unwrap();
+        // Lose the metadata entirely; keep the account file + pi's symlink.
+        fs::remove_file(home.path().join(".config/accts-switcher/openai-codex/accounts.json")).unwrap();
+        // A file with no login isn't an account.
+        fs::write(home.path().join(".config/accts-switcher/openai-codex/empty.auth.json"), "{}").unwrap();
+
+        let m = mgr(home.path());
+        let names: Vec<String> = m.codex_profiles().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["gpt".to_string()]);
+        let p = m.codex_active().expect("active again, from the symlink");
+        assert_eq!(p.expected_email.as_deref(), Some("a@x.co"), "binding recovered from the token");
     }
 }

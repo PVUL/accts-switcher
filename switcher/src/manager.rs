@@ -40,6 +40,9 @@ impl Manager {
     fn absorb(&mut self, meta: Metadata) {
         self.meta = meta;
         self.meta.active = Self::active_name_from_link(&self.paths, &self.meta);
+        // A signed-in account file is an account, even if its metadata entry
+        // was lost (e.g. an older binary rewrote the metadata). Register it.
+        self.adopt_orphan_codex_files();
         // Same rule for ChatGPT: pi's auth.json symlink wins over the cache.
         self.meta.codex.active = self.codex_active_from_link();
     }

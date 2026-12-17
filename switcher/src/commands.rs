@@ -282,7 +282,7 @@ fn codex(cmd: CodexCommand, mgr: &mut Manager) -> Result<()> {
             if purge {
                 println!("Removed ChatGPT account '{name}' and deleted its login.");
             } else {
-                println!("Removed ChatGPT account '{name}' (its auth file was left in place).");
+                println!("Removed ChatGPT account '{name}' (its login was kept as {name}.auth.json.removed).");
             }
             Ok(())
         }

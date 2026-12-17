@@ -36,9 +36,12 @@ pub struct CodexProfileMeta {
     pub email: Option<String>,
 }
 
-/// The ChatGPT accounts section. Kept under its own key so readers that only
-/// know Claude profiles (older binaries, trzq's collector) ignore it rather
-/// than mistaking ChatGPT accounts for Claude config dirs.
+/// The ChatGPT accounts list. Stored in its **own file**
+/// (`<config_dir>/openai-codex/accounts.json`), not in `profiles.json`: older
+/// binaries still running somewhere (a long-lived pi session's PATH pins the
+/// build it started with; a machine not yet reinstalled) rewrite
+/// profiles.json with only the fields they know, which silently dropped this
+/// section. A file they've never heard of is safe from them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexMeta {
     /// Cached active name. pi's auth.json symlink remains authoritative.
@@ -114,23 +117,23 @@ pub struct Metadata {
     /// Last usage snapshot, reused while still within the poll interval.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "usageCache")]
     pub usage_cache: Option<UsageCache>,
-    /// ChatGPT accounts for pi's openai-codex provider.
-    #[serde(default, skip_serializing_if = "CodexMeta::is_empty", rename = "openaiCodex")]
+    /// ChatGPT accounts for pi's openai-codex provider. Persisted separately
+    /// (see [`CodexMeta`]); only *read* from profiles.json, to carry over
+    /// accounts saved there by the first ChatGPT-capable build.
+    #[serde(default, skip_serializing, rename = "openaiCodex")]
     pub codex: CodexMeta,
 }
 
 impl Metadata {
     /// Load metadata, returning an empty document if the file does not exist.
     pub fn load(path: &Path) -> Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(contents) if contents.trim().is_empty() => Ok(Self::default()),
-            Ok(contents) => serde_json::from_str(&contents).map_err(|source| Error::Metadata {
-                path: path.display().to_string(),
-                source,
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
+        let mut meta: Metadata = read_json(path)?.unwrap_or_default();
+        // The separate ChatGPT file wins; profiles.json's copy is only a
+        // one-time carry-over from the build that stored it there.
+        if let Some(codex) = read_json::<CodexMeta>(&codex_file(path))? {
+            meta.codex = codex;
         }
+        Ok(meta)
     }
 
     /// Read-modify-write: under a lock, load the *latest* file, apply `f`, and
@@ -154,6 +157,12 @@ impl Metadata {
         let mut json = serde_json::to_string_pretty(self).expect("metadata is always serializable");
         json.push('\n');
         symlink::atomic_write(path, json.as_bytes())?;
+        let codex_path = codex_file(path);
+        if !self.codex.is_empty() || codex_path.exists() {
+            let mut json = serde_json::to_string_pretty(&self.codex).expect("serializable");
+            json.push('\n');
+            symlink::atomic_write(&codex_path, json.as_bytes())?;
+        }
         Ok(())
     }
 
@@ -167,6 +176,28 @@ impl Metadata {
 
     pub fn contains(&self, name: &str) -> bool {
         self.profiles.iter().any(|p| p.name == name)
+    }
+}
+
+/// The ChatGPT accounts file that sits beside `profiles.json`.
+pub fn codex_file(profiles_json: &Path) -> std::path::PathBuf {
+    profiles_json
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(crate::codex::PROVIDER_ID)
+        .join("accounts.json")
+}
+
+/// Parse a JSON file; `None` when missing or empty.
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read_to_string(path) {
+        Ok(contents) if contents.trim().is_empty() => Ok(None),
+        Ok(contents) => serde_json::from_str(&contents).map(Some).map_err(|source| Error::Metadata {
+            path: path.display().to_string(),
+            source,
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -226,5 +257,32 @@ mod tests {
         let path = dir.path().join("profiles.json");
         fs::write(&path, "{ not json").unwrap();
         assert!(matches!(Metadata::load(&path), Err(Error::Metadata { .. })));
+    }
+
+    #[test]
+    fn chatgpt_accounts_survive_an_old_binary_rewriting_profiles_json() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let mut meta = Metadata::default();
+        meta.codex.profiles.push(CodexProfileMeta { name: "gpt".into(), email: None });
+        meta.save(&path).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("openaiCodex"), "not stored in profiles.json");
+
+        // An old build rewrites profiles.json knowing only Claude fields.
+        fs::write(&path, r#"{"profiles":[]}"#).unwrap();
+        assert_eq!(Metadata::load(&path).unwrap().codex.profiles.len(), 1);
+    }
+
+    #[test]
+    fn carries_over_accounts_saved_in_profiles_json() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        fs::write(&path, r#"{"profiles":[],"openaiCodex":{"profiles":[{"name":"gpt"}]}}"#).unwrap();
+        let meta = Metadata::load(&path).unwrap();
+        assert_eq!(meta.codex.profiles[0].name, "gpt");
+        meta.save(&path).unwrap();
+        assert!(codex_file(&path).is_file(), "moved to its own file on next save");
+        assert!(!fs::read_to_string(&path).unwrap().contains("openaiCodex"));
     }
 }

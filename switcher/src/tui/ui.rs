@@ -402,7 +402,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         Mode::ConfirmDelete { name, provider } => Line::from(vec![
             Span::styled(format!(" remove '{name}'? "), Style::default().fg(Color::Red)),
             Span::styled(
-                if *provider == Provider::Claude { "directory kept  " } else { "auth file kept  " },
+                if *provider == Provider::Claude { "directory kept  " } else { "login kept aside  " },
                 secondary(),
             ),
             Span::styled("(y confirm · n cancel)", secondary()),
