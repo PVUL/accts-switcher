@@ -3,8 +3,8 @@
  *
  * Five features:
  *  1. Footer status — the active account + 5-hour usage on the footer's path row.
- *  2. /accts-switcher [account] (alias /claude-switcher) — change the active Claude (or ChatGPT) account without leaving pi
- *     (flips the symlink, re-points this process, reloads so history carries).
+ *  2. /accts-switcher [default] [account] (alias /claude-switcher) — switch accounts or set a provider default
+ *     (claude/<name> or codex/<name>); only active account switches change the model.
  *  3. /claude-login [account] — sign an account in (or back in) from inside pi,
  *     including on a headless box: shows the sign-in link, takes the pasted code
  *     (see login.ts for the pty plumbing).
@@ -15,16 +15,16 @@
  *     into the session* the first time it's pinned and restored by name on
  *     every later turn/resume — so a resumed conversation keeps its own account
  *     instead of following whatever the symlink points at now.
- *  5. ChatGPT (pi's openai-codex provider) — the footer shows the active ChatGPT
+ *  5. Codex (pi's openai-codex provider) — the footer shows the active Codex
  *     account + its primary window whenever the current model is an openai-codex
- *     one, and /accts-switcher lists ChatGPT accounts as `chatgpt/<name>`. A
- *     ChatGPT switch just re-points ~/.pi/agent/auth.json (pi re-reads it per
+ *     one, and /accts-switcher lists Codex accounts as `codex/<name>`. A
+ *     Codex switch just re-points ~/.pi/agent/auth.json (pi re-reads it per
  *     request), so it needs no reload and no pin.
  *
- * Shows the active Claude account on the RIGHT side of the footer's path row
+ * Shows the account name without its provider on the RIGHT side of the footer's path row
  * (row 1), above the model — so the status section stays 2 rows tall:
  *
- *   ~/repos/foo (main)                 paul-nhost  ██░░░░░░ 13% 3h 30m
+ *   ~/repos/foo (main)                        paul-nhost  ██░░░░░░ 13% 3h 30m
  *   ↑12k ↓3k $0.412 (sub) 8.1%/200k    claude-opus-4-8 • high
  *
  * The account segment degrades gracefully as width tightens: it drops the
@@ -95,7 +95,7 @@ let pinnedAccountName: string | null = null;
 
 interface RawUsageEntry {
 	active?: boolean;
-	/** Linked for its provider (may be secondary). Absent from older binaries. */
+	/** Linked for its provider (active or default). Absent from older binaries. */
 	linked?: boolean;
 	name?: string;
 	fiveHour?: { utilization?: number; resetsAt?: string } | null;
@@ -212,26 +212,26 @@ async function ensureSessionModel(
 	let model = candidates.map(([p, id]) => reg.find(p, id)).find((m) => m !== undefined);
 	// Last resort: any available model of that provider.
 	model ??= reg.getAvailable().find((m) => kindOf(m.provider) === kind);
-	if (!model) return { error: `no ${kind === "codex" ? "ChatGPT" : "Claude"} model available` };
+	if (!model) return { error: `no ${kind === "codex" ? "Codex" : "Claude"} model available` };
 	const ok = await pi.setModel(model);
 	if (!ok) return { error: `couldn't switch the model to ${model.provider}/${model.id} (not signed in?)` };
 	return { note: `model → ${model.id}` };
 }
 
-/** Picker suffix: "(active)" for the one active account, "(subagents)" for the
- *  other provider's linked-but-secondary account. */
-function stateSuffix(e: { active?: boolean; linked?: boolean }, sep = " "): string {
-	if (e.active) return `${sep}(active)`;
-	if (e.linked) return `${sep}(subagents)`;
-	return "";
+function isDefault(e: Account): boolean {
+	return e.default ?? (!!e.linked && !e.active);
+}
+
+function stateSuffix(e: Account): string {
+	const preferred = isDefault(e);
+	if (e.active) return preferred ? " (active, default)" : " (active)";
+	return preferred ? " (default)" : "";
 }
 
 // --- ChatGPT (openai-codex) usage -----------------------------------------
 
 /** pi's provider id for ChatGPT-subscription models. */
 const CODEX_PROVIDER = "openai-codex";
-/** Prefix that marks a ChatGPT account in /accts-switcher arguments. */
-const CODEX_PREFIX = "chatgpt/";
 
 let codexSnapshot: AccountSnapshot | null = null;
 let codexFetchInFlight = false;
@@ -271,6 +271,7 @@ function refreshAllUsage(): void {
 
 interface CodexAccount {
 	name: string;
+	default?: boolean;
 	active: boolean;
 	linked?: boolean;
 	email?: string;
@@ -321,6 +322,7 @@ function refreshUsage(): void {
 
 interface Account {
 	name: string;
+	default?: boolean;
 	active: boolean;
 	linked?: boolean;
 	email?: string;
@@ -329,6 +331,142 @@ interface Account {
 	authenticated?: boolean;
 	/** Config directory, possibly `~`-prefixed (e.g. `~/.claude-work`). */
 	path?: string;
+}
+
+// Keep the provider with the raw name: Claude and Codex can both have "work".
+interface SwitchAccount extends Account {
+	kind: ProviderKind;
+	value: string;
+	label: string;
+	description?: string;
+}
+
+async function switchAccounts(): Promise<SwitchAccount[]> {
+	const [claude, codex] = await Promise.all([listAccounts(), listCodexAccounts()]);
+	function item(kind: ProviderKind, account: Account, description = account.email): SwitchAccount {
+		const value = `${kind}/${account.name}`;
+		return { ...account, kind, value, label: value + stateSuffix(account), description };
+	}
+	return [
+		...claude.map((a) => item("claude", a)),
+		...codex.map((a) => item("codex", a, [a.email, a.plan && `Codex ${a.plan}`].filter(Boolean).join(" · "))),
+	];
+}
+
+// A provider with only one account already uses it automatically.
+function defaultChoices(accounts: SwitchAccount[]): SwitchAccount[] {
+	return accounts.filter((a) => accounts.some((b) => a.kind === b.kind && a !== b));
+}
+
+// Continue accepting bare Claude names (including "default") and the old ChatGPT prefix.
+function accountRef(input: string): string {
+	return input.includes("/") ? input.replace(/^chatgpt\//, "codex/") : `claude/${input}`;
+}
+
+const DEFAULT_OPTION = "Set provider default…";
+
+/** A picker row: a non-selectable heading, or a selectable item. */
+type PickerRow<T> = { heading: string } | { label: string; value: T; indent?: boolean };
+
+/**
+ * Like ctx.ui.select, but with non-selectable headings: ↑/↓ skip over them, so
+ * only items can be picked. Items under a heading are indented by 2 spaces.
+ */
+async function groupedSelect<T>(
+	ctx: ExtensionCommandContext,
+	title: string,
+	rows: PickerRow<T>[],
+): Promise<T | undefined> {
+	const selectable = rows.flatMap((r, i) => ("heading" in r ? [] : [i]));
+	if (!selectable.length) return undefined;
+	const result = await ctx.ui.custom<{ value: T } | null>((tui, theme, kb, done) => {
+		let cursor = 0; // index into `selectable`
+		const move = (delta: number) => {
+			cursor = Math.max(0, Math.min(selectable.length - 1, cursor + delta));
+			tui.requestRender();
+		};
+		return {
+			render(width: number): string[] {
+				const border = theme.fg("border", "─".repeat(Math.max(1, width)));
+				const lines = [border, "", ` ${theme.fg("accent", theme.bold(title))}`, ""];
+				rows.forEach((row, i) => {
+					if ("heading" in row) {
+						lines.push(`   ${theme.fg("muted", theme.bold(row.heading))}`);
+						return;
+					}
+					const text = (row.indent ? "  " : "") + row.label;
+					lines.push(
+						i === selectable[cursor]
+							? ` ${theme.fg("accent", `→ ${text}`)}`
+							: `   ${theme.fg("text", text)}`,
+					);
+				});
+				lines.push("", ` ${theme.fg("dim", "↑↓ navigate  enter select  esc cancel")}`, "", border);
+				return lines.map((l) => truncateToWidth(l, width));
+			},
+			invalidate() {},
+			handleInput(data: string) {
+				if (kb.matches(data, "tui.select.up") || data === "k") move(-1);
+				else if (kb.matches(data, "tui.select.down") || data === "j") move(1);
+				else if (kb.matches(data, "tui.select.confirm") || data === "\n") {
+					const row = rows[selectable[cursor]];
+					if (row && !("heading" in row)) done({ value: row.value });
+				} else if (kb.matches(data, "tui.select.cancel")) done(null);
+			},
+		};
+	});
+	return result?.value;
+}
+
+const PROVIDER_ORDER: ProviderKind[] = ["claude", "codex"];
+
+/** Accounts grouped under a provider heading, showing just the alias. */
+function accountRows(accounts: SwitchAccount[], label: (a: SwitchAccount) => string): PickerRow<SwitchAccount>[] {
+	const rows: PickerRow<SwitchAccount>[] = [];
+	for (const kind of PROVIDER_ORDER) {
+		const group = accounts.filter((a) => a.kind === kind);
+		if (!group.length) continue;
+		rows.push({ heading: kind });
+		for (const a of group) rows.push({ label: label(a), value: a, indent: true });
+	}
+	return rows;
+}
+
+async function pickSwitchAccount(ctx: ExtensionCommandContext, args: string) {
+	accountsCache = null; // another window may have changed the active account or defaults
+	const accounts = await switchAccounts();
+	if (!accounts.length) {
+		ctx.ui.notify("No accts-switcher accounts found (is accts-switcher installed?)", "error");
+		return;
+	}
+
+	const input = args.trim();
+	if (input) {
+		const match = /^default\s+(.+)$/.exec(input);
+		const ref = accountRef(match?.[1] ?? input);
+		const target = accounts.find((a) => a.value === ref);
+		if (!target) {
+			ctx.ui.notify(`Unknown account: ${ref}`, "error");
+			return;
+		}
+		return { target, setDefault: !!match };
+	}
+
+	const choices = defaultChoices(accounts);
+	// The switch list shows only the alias (+ active marker); defaults matter only when setting one.
+	const rows: PickerRow<SwitchAccount | typeof DEFAULT_OPTION>[] = accountRows(accounts, (a) =>
+		a.active ? `${a.name} (active)` : a.name,
+	);
+	if (choices.length) rows.push({ label: DEFAULT_OPTION, value: DEFAULT_OPTION });
+	const picked = await groupedSelect(ctx, "Switch active account", rows);
+	if (!picked) return;
+	if (picked !== DEFAULT_OPTION) return { target: picked, setDefault: false };
+	const target = await groupedSelect(
+		ctx,
+		"Set provider default (active account takes precedence)",
+		accountRows(choices, (a) => (isDefault(a) ? `${a.name} (default)` : a.name)),
+	);
+	return target && { target, setDefault: true };
 }
 
 let accountsCache: { at: number; accounts: Account[] } | null = null;
@@ -451,6 +589,16 @@ async function recordPin(pi: ExtensionAPI, name: string): Promise<void> {
 	pi.appendEntry<PinData>(PIN_ENTRY_TYPE, { account: name });
 }
 
+// A Codex session must not pass a previous Claude conversation's pin to
+// Claude subagents. Let the wrapper resolve the live provider default on
+// each new launch. Keep the recorded pin for a return to Claude.
+function followClaudeLink(): void {
+	if (process.env.CLAUDE_SWITCHER_PIN) accountsCache = null;
+	delete process.env.CLAUDE_SWITCHER_PIN;
+	process.env.CLAUDE_CONFIG_DIR = resolveActiveConfigDir();
+	pinnedAccountName = null;
+}
+
 // Coalesces the session_start + before_agent_start calls that fire close
 // together so we don't resolve (and record) the pin twice. `force` re-resolves
 // even when a (possibly stale) pin is already set, which session_start needs
@@ -458,6 +606,10 @@ async function recordPin(pi: ExtensionAPI, name: string): Promise<void> {
 // fills an unset pin.
 let pinning: Promise<void> | null = null;
 function schedulePin(pi: ExtensionAPI, ctx: ExtensionContext, force: boolean): Promise<void> {
+	if (ctx.model?.provider === CODEX_PROVIDER) {
+		followClaudeLink();
+		return Promise.resolve();
+	}
 	if (!force && process.env.CLAUDE_SWITCHER_PIN) return Promise.resolve();
 	if (!pinning) {
 		pinning = restoreOrCapturePin(pi, ctx).finally(() => {
@@ -1007,6 +1159,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("model_select", (event, ctx) => {
 		if (!ctx.hasUI) return;
 		const kind = kindOf(event.model.provider);
+		if (kind === "codex") followClaudeLink();
 		if (kind) rememberModel(kind, event.model.provider, event.model.id);
 	});
 	// before_agent_start fires per turn; only fill an unset pin here as a fallback
@@ -1059,88 +1212,69 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// /accts-switcher [account] — change the active Claude account without leaving pi.
-	// Flips the Claude symlink, re-points this process's CLAUDE_CONFIG_DIR at the
-	// new profile, then reloads so the bridge rebuilds the conversation under the
-	// new account (history is preserved pi-side). Also registered under the
-	// pre-rename /claude-switcher name.
+	// /accts-switcher [default] [provider/name] (also /claude-switcher).
 	const switchCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
-		description: "Switch the active Claude or ChatGPT account (accts-switcher)",
+		description: "Switch the active account or set a provider default (claude/<name> or codex/<name>)",
 		getArgumentCompletions: async (prefix) => {
-			const [accounts, codex] = await Promise.all([listAccounts(), listCodexAccounts()]);
-			const items = [
-				...accounts.map((a) => ({
-					value: a.name,
-					label: `${a.name}${stateSuffix(a)}`,
-					description: a.email,
-				})),
-				...codex.map((a) => ({
-					value: `${CODEX_PREFIX}${a.name}`,
-					label: `${CODEX_PREFIX}${a.name}${stateSuffix(a)}`,
-					description: [a.email, a.plan && `ChatGPT ${a.plan}`].filter(Boolean).join(" · "),
-				})),
-			].filter((i) => i.value.startsWith(prefix));
-			return items.length > 0 ? items : null;
+			const accounts = await switchAccounts();
+			const items = accounts
+				.filter((a) => a.value.startsWith(prefix) || (a.kind === "claude" && a.name.startsWith(prefix)))
+				.map(({ value, label, description }) => ({ value, label, description }));
+			if (prefix) {
+				for (const a of defaultChoices(accounts)) {
+					const value = `default ${a.value}`;
+					if (value.startsWith(prefix)) items.push({ value, label: `default ${a.label}`, description: a.description });
+				}
+			}
+			return items.length ? items : null;
 		},
 		handler: async (args, ctx) => {
-			const [accounts, codex] = await Promise.all([listAccounts(), listCodexAccounts()]);
-			if (accounts.length === 0 && codex.length === 0) {
-				ctx.ui.notify("No accts-switcher accounts found (is accts-switcher installed?)", "error");
+			const choice = await pickSwitchAccount(ctx, args);
+			if (!choice) return;
+			const { target, setDefault } = choice;
+			const { kind, name, value } = target;
+			if (!setDefault && target.active) {
+				const r = await ensureSessionModel(pi, ctx, kind);
+				if (r.error) ctx.ui.notify(`On ${value}, but ${r.error}`, "warning");
+				else ctx.ui.notify(r.note ? `${value} — ${r.note}` : `Already on ${value}`, "info");
 				return;
 			}
 
-			let name = args.trim();
-			if (!name) {
-				// One picker for both: Claude accounts, then ChatGPT ones.
-				const options = [
-					...accounts.map((a) => `${a.name}${stateSuffix(a, "  ")}`),
-					...codex.map((a) => `${CODEX_PREFIX}${a.name}${stateSuffix(a, "  ")}`),
-				];
-				const picked = await ctx.ui.select("Switch account", options);
-				if (!picked) return; // cancelled
-				name = picked.replace(/\s+\((active|subagents)\)\s*$/, "").trim();
-			}
-
-			if (name.startsWith(CODEX_PREFIX)) {
-				await switchCodex(ctx, name.slice(CODEX_PREFIX.length), codex);
-				return;
-			}
-
-			const target = accounts.find((a) => a.name === name);
-			if (!target) {
-				ctx.ui.notify(`Unknown account: ${name}`, "error");
-				return;
-			}
-			if (target.active) {
-				// Already the active account, but this session may still be on a
-				// ChatGPT model: move it back onto Claude rather than say "already on".
-				const r = await ensureSessionModel(pi, ctx, "claude");
-				if (r.error) ctx.ui.notify(`On ${name}, but ${r.error}`, "warning");
-				else ctx.ui.notify(r.note ? `${name} — ${r.note}` : `Already on ${name}`, "info");
-				return;
-			}
-
+			const action = setDefault ? "default" : "switch";
+			const command = kind === "codex" ? ["codex", action] : [action];
 			try {
-				await execFileAsync(SWITCHER_BIN, ["switch", name], { timeout: 8000 });
+				await execFileAsync(SWITCHER_BIN, [...command, name], { timeout: 8000 });
 			} catch (err) {
 				ctx.ui.notify(`Switch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
 				return;
 			}
 
-			// Record the new account on THIS session and re-pin the running process so
-			// the bridge's session JSONL lands in the right dir on the next turn. The
-			// reload below re-fires session_start, which restores this record.
 			accountsCache = null;
-			await recordPin(pi, name);
-			snapshot = null; // force the footer to refetch usage for the new account
+			if (setDefault) {
+				if (ctx.model?.provider === CODEX_PROVIDER) followClaudeLink();
+				ctx.ui.notify(`Default → ${value} (active account unchanged)`, "info");
+				return;
+			}
+			if (kind === "claude") {
+				await recordPin(pi, name);
+				snapshot = null;
+			} else {
+				codexSnapshot = null;
+			}
 
-			// Put the session back on a Claude model if it was on ChatGPT; setModel is
-			// recorded in session history, so the reload below keeps it.
-			const modelSwitch = await ensureSessionModel(pi, ctx, "claude");
-			if (modelSwitch.error) ctx.ui.notify(`Switched to ${name}, but ${modelSwitch.error}`, "warning");
-
+			const r = await ensureSessionModel(pi, ctx, kind);
+			if (kind === "codex") {
+				// pi re-reads the Codex link per request; no reload needed.
+				if (!r.error) followClaudeLink();
+				refreshCodexUsage();
+				const who = `Active → ${value}${target.email ? ` (${target.email})` : ""}`;
+				if (r.error) ctx.ui.notify(`${who}, but ${r.error}`, "warning");
+				else ctx.ui.notify(r.note ? `${who} · ${r.note}` : who, "info");
+				return;
+			}
+			if (r.error) ctx.ui.notify(`Switched to ${value}, but ${r.error}`, "warning");
 			try {
-				await switchThenReload(ctx, name);
+				await switchThenReload(ctx, value);
 			} catch (err) {
 				ctx.ui.notify(
 					`Account switched, but reload failed (${err instanceof Error ? err.message : String(err)}). ` +
@@ -1149,36 +1283,6 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 		},
-	};
-	// A ChatGPT switch: flip pi's auth.json symlink (pi re-reads it on every
-	// request — no reload, no pin), make ChatGPT the active provider, and move
-	// THIS session onto a ChatGPT model so the main agent actually runs on it.
-	const switchCodex = async (ctx: ExtensionCommandContext, name: string, codex: CodexAccount[]) => {
-		const target = codex.find((a) => a.name === name);
-		if (!target) {
-			ctx.ui.notify(`Unknown ChatGPT account: ${name}`, "error");
-			return;
-		}
-		const onCodexModel = kindOf(ctx.model?.provider) === "codex";
-		if (target.active && onCodexModel) {
-			ctx.ui.notify(`Already on ChatGPT ${name}`, "info");
-			return;
-		}
-		if (!target.active) {
-			try {
-				await execFileAsync(SWITCHER_BIN, ["codex", "switch", name], { timeout: 8000 });
-			} catch (err) {
-				ctx.ui.notify(`Switch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-				return;
-			}
-		}
-		accountsCache = null;
-		codexSnapshot = null;
-		const r = await ensureSessionModel(pi, ctx, "codex");
-		refreshCodexUsage();
-		const who = `ChatGPT → ${name}${target.email ? ` (${target.email})` : ""}`;
-		if (r.error) ctx.ui.notify(`${who}, but ${r.error}`, "warning");
-		else ctx.ui.notify(r.note ? `${who} · ${r.note}` : who, "info");
 	};
 
 	pi.registerCommand("accts-switcher", switchCommand);

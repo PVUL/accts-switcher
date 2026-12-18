@@ -1,7 +1,7 @@
 # pi-accts-switcher
 
 A [pi](https://github.com/badlogic/pi-mono) extension for
-[accts-switcher](../../switcher). It surfaces the active Claude account inside pi and lets
+[accts-switcher](../../switcher). It surfaces the active account inside pi and lets
 you switch accounts **without leaving your session**.
 
 Four features:
@@ -11,7 +11,7 @@ Four features:
    rows tall):
 
    ```
-   ~/repos/accts-switcher (main)           paul-nhost  █░░░░░░░ 13% resets in 3h 30m
+   ~/repos/accts-switcher (main)                  paul-nhost  █░░░░░░░ 13% resets in 3h 30m
    ↑12k ↓3k $0.412 (sub) 8.1%/200k         claude-opus-4-8 • high
    ```
 
@@ -19,19 +19,39 @@ Four features:
    "resets in" wording, then the countdown, then the bar, keeping at least the
    account name.
 
-2. **`/accts-switcher [account]`** — change the active Claude account in-session. It
-   flips the accts-switcher symlink, re-points the running pi process at the new
-   profile (`CLAUDE_CONFIG_DIR`), and reloads so the conversation rebuilds under
-   the new account. Your terminal and history are preserved; your next message
-   runs on the new account.
+2. **`/accts-switcher`** — choose the **active** account, or select **Set
+   provider default…** for a provider with multiple accounts. The picker groups
+   accounts under a `claude` / `codex` heading and shows only each alias;
+   ↑/↓ moves between accounts and skips the headings. Defaults are marked only
+   in the **Set provider default…** picker:
 
-   - `/accts-switcher` with no argument opens a picker (the active account is marked).
-   - `/accts-switcher takeyoung` switches directly; account names tab-complete.
-   - ChatGPT accounts (pi's `openai-codex` provider) are listed too, as
-     `chatgpt/<name>`. Switching one re-points `~/.pi/agent/auth.json`; pi
-     re-reads it per request, so there's no reload — the next turn uses it.
-     When the current model is an `openai-codex` one, the footer shows the
-     active ChatGPT account and its primary usage window instead of Claude's.
+   ```
+   claude
+     work (active)
+     home
+   codex
+     personal
+   Set provider default…
+   ```
+
+   Arguments and tab completions use `claude/<name>` and `codex/<name>`.
+   For example:
+
+
+   - `/accts-switcher claude/work` activates Claude work.
+   - `/accts-switcher default codex/personal` sets the Codex default.
+   - `/accts-switcher default claude/home` saves a Claude default without
+     changing the active account, switching models, or reloading.
+
+   In this example, Claude subagents use **work** and Codex subagents use
+   **personal**. Switch to Codex and new Claude subagents use **home**.
+   A provider’s only account is used automatically. Without a saved default,
+   the existing provider link is used. Defaults are machine-wide.
+
+   Bare Claude names and `chatgpt/<name>` still work. Switching the active
+   account selects a model on that provider and reloads for Claude. Codex
+   (`openai-codex`) reads pi’s `auth.json` on each request. To enable defaults,
+   install the updated binary (`make install` at the repo root) and reload pi.
 
 3. **`/claude-login [account]`** — sign an account in (or back in) without
    leaving pi, including on a headless box over SSH. It runs `claude auth login`
@@ -50,7 +70,7 @@ Four features:
    - Needs `script(1)` for a pty (stock on macOS and Linux) and the `claude` CLI
      on `PATH`, at a usual install spot, or at `CLAUDE_SWITCHER_CLAUDE_BIN`.
 
-4. **Account pinning** — a conversation is bound to one account for its whole
+4. **Account pinning** — a Claude conversation is bound to one account for its whole
    life. The first time it's pinned the extension **records the account name
    into the session** and exports `CLAUDE_SWITCHER_PIN` for the pi process, so
    every `claude-switcher-exec` the bridge spawns stays on that account. On
@@ -108,7 +128,7 @@ ln -s "$PWD/extensions/pi-accts-switcher" ~/.pi/agent/extensions/accts-switcher
 ```sh
 npm install
 npm run check   # type-check against pi's types
-npm test        # footer layout test + /claude-login pty test against a fake claude (no pi required)
+npm test        # picker + footer layout tests + /claude-login pty test against a fake claude (no pi required)
 ```
 
 ## Notes & caveats
