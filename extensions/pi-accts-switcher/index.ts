@@ -2,7 +2,11 @@
  * accts-switcher pi extension (formerly pi-claude-switcher).
  *
  * Five features:
- *  1. Footer status — the active account + 5-hour usage on the footer's path row.
+ *  1. Footer status — 5-hour usage on the footer's path row: by default one
+ *     segment per provider (its active account, else its default), the one this
+ *     session bills highlighted and the rest dimmed. `/accts-switcher statusbar`
+ *     (or "Status bar…" in the picker) picks which providers show, their order,
+ *     or an "active only" mode that follows the session's model.
  *  2. /accts-switcher [default] [account] (alias /claude-switcher) — switch accounts or set a provider default
  *     (claude/<name> or codex/<name>); only active account switches change the model.
  *  3. /claude-login [account] — sign an account in (or back in) from inside pi,
@@ -126,14 +130,72 @@ const CLAUDE_FALLBACK_MODEL = "claude-opus-5-5";
 const CODEX_FALLBACK_MODEL = "gpt-6.3-astra";
 
 type ProviderKind = "claude" | "codex";
+const PROVIDER_ORDER: ProviderKind[] = ["claude", "codex"];
+
+function configFile(name: string): string {
+	const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+	return join(base, "accts-switcher", name);
+}
+
+// --- Status bar layout ------------------------------------------------------
+//
+// "providers" (default): one usage segment per shown provider, in the saved
+// order — the provider's active account, else its default. The provider THIS
+// session bills is highlighted; the others are dimmed. "active": only the
+// provider this session bills (follows the model, so it's never stale).
+
+type StatusMode = "providers" | "active";
+interface StatusBarConfig {
+	mode: StatusMode;
+	/** Every known provider, in display order. */
+	providers: { kind: ProviderKind; show: boolean }[];
+}
+
+function statusBarFile(): string {
+	return configFile("pi-statusbar.json");
+}
+
+/** Keep known providers in their saved order; append new ones (shown). */
+function normalizeStatusBar(raw: unknown): StatusBarConfig {
+	const o = (raw && typeof raw === "object" ? raw : {}) as { mode?: unknown; providers?: unknown };
+	const providers: StatusBarConfig["providers"] = [];
+	for (const p of Array.isArray(o.providers) ? o.providers : []) {
+		const kind = (p as { kind?: unknown })?.kind as ProviderKind;
+		if (PROVIDER_ORDER.includes(kind) && !providers.some((q) => q.kind === kind)) {
+			providers.push({ kind, show: (p as { show?: unknown }).show !== false });
+		}
+	}
+	for (const kind of PROVIDER_ORDER) if (!providers.some((p) => p.kind === kind)) providers.push({ kind, show: true });
+	return { mode: o.mode === "active" ? "active" : "providers", providers };
+}
+
+function readStatusBar(): StatusBarConfig {
+	try {
+		return normalizeStatusBar(JSON.parse(readFileSync(statusBarFile(), "utf8")));
+	} catch {
+		return normalizeStatusBar(undefined);
+	}
+}
+
+let statusBar = readStatusBar();
+
+function saveStatusBar(): void {
+	try {
+		const file = statusBarFile();
+		mkdirSync(join(file, ".."), { recursive: true });
+		writeFileSync(file, `${JSON.stringify(statusBar, null, 2)}\n`);
+	} catch {
+		// best-effort: the layout still applies to this session
+	}
+}
+
 interface LastModels {
 	claude?: string; // "provider/modelId"
 	codex?: string;
 }
 
 function lastModelsFile(): string {
-	const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-	return join(base, "accts-switcher", "pi-last-models.json");
+	return configFile("pi-last-models.json");
 }
 
 function readLastModels(): LastModels {
@@ -235,8 +297,9 @@ const CODEX_PROVIDER = "openai-codex";
 
 let codexSnapshot: AccountSnapshot | null = null;
 let codexFetchInFlight = false;
-// Whether the footer last rendered for an openai-codex model. ChatGPT usage is
-// only polled while that's true, so Claude-only sessions never hit chatgpt.com.
+// Whether the footer last rendered Codex usage (an openai-codex model, or the
+// codex provider shown in the status bar). ChatGPT usage is only polled while
+// that's true, so sessions that never show it never hit chatgpt.com.
 let showingCodex = false;
 
 function refreshCodexUsage(): void {
@@ -265,6 +328,7 @@ function refreshCodexUsage(): void {
 
 /** Poll tick: Claude always (as before), ChatGPT only while it's on screen. */
 function refreshAllUsage(): void {
+	statusBar = readStatusBar(); // another window may have changed the layout
 	refreshUsage();
 	if (showingCodex) refreshCodexUsage();
 }
@@ -364,6 +428,78 @@ function accountRef(input: string): string {
 }
 
 const DEFAULT_OPTION = "Set provider default…";
+const STATUS_OPTION = "Status bar…";
+const STATUS_ARG = "statusbar";
+
+/**
+ * Edit the status bar layout in place: mode (per provider / active only) and,
+ * per provider, whether it's shown and where. Every change is saved and the
+ * footer re-renders immediately; esc closes.
+ */
+async function editStatusBar(ctx: ExtensionCommandContext): Promise<void> {
+	statusBar = readStatusBar();
+	await ctx.ui.custom<null>((tui, theme, kb, done) => {
+		let cursor = 0; // 0 = mode row, 1.. = providers
+		const rowCount = () => 1 + statusBar.providers.length;
+		const changed = () => {
+			saveStatusBar();
+			requestRender?.();
+			tui.requestRender();
+		};
+		const move = (delta: number) => {
+			cursor = Math.max(0, Math.min(rowCount() - 1, cursor + delta));
+			tui.requestRender();
+		};
+		const reorder = (delta: number) => {
+			const i = cursor - 1;
+			const j = i + delta;
+			const list = statusBar.providers;
+			if (i < 0 || j < 0 || j >= list.length) return;
+			[list[i], list[j]] = [list[j], list[i]];
+			cursor += delta;
+			changed();
+		};
+		const toggle = () => {
+			if (cursor === 0) statusBar.mode = statusBar.mode === "active" ? "providers" : "active";
+			else {
+				const p = statusBar.providers[cursor - 1];
+				if (p) p.show = !p.show;
+			}
+			changed();
+		};
+		return {
+			render(width: number): string[] {
+				const border = theme.fg("border", "─".repeat(Math.max(1, width)));
+				const perProvider = statusBar.mode === "providers";
+				const row = (i: number, text: string, muted = false) =>
+					i === cursor ? ` ${theme.fg("accent", `→ ${text}`)}` : `   ${theme.fg(muted ? "dim" : "text", text)}`;
+				const lines = [border, "", ` ${theme.fg("accent", theme.bold("Status bar"))}`, ""];
+				lines.push(row(0, `Mode: ${perProvider ? "per provider" : "active only (follows the model)"}`));
+				lines.push(`   ${theme.fg("muted", theme.bold("providers (in order)"))}`);
+				statusBar.providers.forEach((p, i) => {
+					lines.push(row(i + 1, `  [${p.show ? "x" : " "}] ${p.kind}`, !perProvider));
+				});
+				lines.push(
+					"",
+					` ${theme.fg("dim", "Each provider shows its active account, else its default; the one this session uses is highlighted.")}`,
+					` ${theme.fg("dim", "↑↓ navigate  enter/space toggle  K/J move up/down  esc done")}`,
+					"",
+					border,
+				);
+				return lines.map((l) => truncateToWidth(l, width));
+			},
+			invalidate() {},
+			handleInput(data: string) {
+				if (data === "K") reorder(-1);
+				else if (data === "J") reorder(1);
+				else if (kb.matches(data, "tui.select.up") || data === "k") move(-1);
+				else if (kb.matches(data, "tui.select.down") || data === "j") move(1);
+				else if (kb.matches(data, "tui.select.confirm") || data === "\n" || data === " ") toggle();
+				else if (kb.matches(data, "tui.select.cancel")) done(null);
+			},
+		};
+	});
+}
 
 /** A picker row: a non-selectable heading, or a selectable item. */
 type PickerRow<T> = { heading: string } | { label: string; value: T; indent?: boolean };
@@ -418,8 +554,6 @@ async function groupedSelect<T>(
 	return result?.value;
 }
 
-const PROVIDER_ORDER: ProviderKind[] = ["claude", "codex"];
-
 /** Accounts grouped under a provider heading, showing just the alias. */
 function accountRows(accounts: SwitchAccount[], label: (a: SwitchAccount) => string): PickerRow<SwitchAccount>[] {
 	const rows: PickerRow<SwitchAccount>[] = [];
@@ -441,6 +575,10 @@ async function pickSwitchAccount(ctx: ExtensionCommandContext, args: string) {
 	}
 
 	const input = args.trim();
+	if (input === STATUS_ARG && !accounts.some((a) => a.value === accountRef(input))) {
+		await editStatusBar(ctx);
+		return;
+	}
 	if (input) {
 		const match = /^default\s+(.+)$/.exec(input);
 		const ref = accountRef(match?.[1] ?? input);
@@ -454,12 +592,18 @@ async function pickSwitchAccount(ctx: ExtensionCommandContext, args: string) {
 
 	const choices = defaultChoices(accounts);
 	// The switch list shows only the alias (+ active marker); defaults matter only when setting one.
-	const rows: PickerRow<SwitchAccount | typeof DEFAULT_OPTION>[] = accountRows(accounts, (a) =>
-		a.active ? `${a.name} (active)` : a.name,
+	const rows: PickerRow<SwitchAccount | typeof DEFAULT_OPTION | typeof STATUS_OPTION>[] = accountRows(
+		accounts,
+		(a) => (a.active ? `${a.name} (active)` : a.name),
 	);
 	if (choices.length) rows.push({ label: DEFAULT_OPTION, value: DEFAULT_OPTION });
+	rows.push({ label: STATUS_OPTION, value: STATUS_OPTION });
 	const picked = await groupedSelect(ctx, "Switch active account", rows);
 	if (!picked) return;
+	if (picked === STATUS_OPTION) {
+		await editStatusBar(ctx);
+		return;
+	}
 	if (picked !== DEFAULT_OPTION) return { target: picked, setDefault: false };
 	const target = await groupedSelect(
 		ctx,
@@ -647,11 +791,13 @@ function utilizationColor(pct: number): "success" | "warning" | "error" {
  * Build the account segment at progressively shorter tiers, richest first.
  * `theme` is applied so callers can measure width with visibleWidth (ANSI is
  * ignored by that helper, matching pi's own footer math).
+ *
+ * `active` marks the provider this session bills: its name is in the normal
+ * text color and the bar/percentage carry the threshold color. Other shown
+ * providers are dimmed entirely, so the active one stands out at a glance.
  */
-function buildAccountTiers(theme: Theme, snap: AccountSnapshot): string[] {
-	// Name in the same muted color as the rest of the footer; only the bar and
-	// percentage carry the threshold color.
-	const nameOnly = theme.fg("dim", snap.name);
+function buildAccountTiers(theme: Theme, snap: AccountSnapshot, active = true): string[] {
+	const nameOnly = theme.fg(active ? "text" : "dim", snap.name);
 
 	if (typeof snap.utilization !== "number") {
 		// Signed in but usage not available (expired token / offline / no data).
@@ -659,7 +805,7 @@ function buildAccountTiers(theme: Theme, snap: AccountSnapshot): string[] {
 	}
 
 	const pct = Math.round(snap.utilization);
-	const color = utilizationColor(snap.utilization);
+	const color = active ? utilizationColor(snap.utilization) : "dim";
 	const filled = Math.min(BAR_WIDTH, Math.max(0, Math.round((snap.utilization / 100) * BAR_WIDTH)));
 	const bar = theme.fg(color, "█".repeat(filled)) + theme.fg("dim", "░".repeat(BAR_WIDTH - filled));
 	const pctStr = theme.fg(color, `${pct}%`);
@@ -672,6 +818,24 @@ function buildAccountTiers(theme: Theme, snap: AccountSnapshot): string[] {
 	// Just the countdown (e.g. "3h 30m") — no "resets in" wording, to stay tight.
 	const withReset = `${noReset} ${theme.fg("dim", reset)}`;
 	return [withReset, noReset, noBar, nameOnly];
+}
+
+const SEGMENT_GAP = "   ";
+
+/**
+ * Tiers for several provider segments side by side: every segment shrinks one
+ * level at a time (richest first); once all are at their shortest, the other
+ * providers drop out so the active one still fits.
+ */
+function combineTiers(segments: { tiers: string[]; active: boolean }[]): string[] {
+	if (segments.length <= 1) return segments[0]?.tiers ?? [];
+	const levels = Math.max(...segments.map((s) => s.tiers.length));
+	const combined: string[] = [];
+	for (let i = 0; i < levels; i++) {
+		combined.push(segments.map((s) => s.tiers[Math.min(i, s.tiers.length - 1)]).join(SEGMENT_GAP));
+	}
+	const active = segments.find((s) => s.active);
+	return active ? [...combined, ...active.tiers] : combined;
 }
 
 function formatTokens(count: number): string {
@@ -734,16 +898,27 @@ function installFooter(pi: ExtensionAPI, ctx: ExtensionContext): void {
 				const sessionName = ctx.sessionManager.getSessionName();
 				if (sessionName) pwd = `${pwd} • ${sessionName}`;
 
-				// Show whichever subscription the current model actually bills:
-				// the ChatGPT account for openai-codex models, Claude otherwise.
-				const codexModel = ctx.model?.provider === CODEX_PROVIDER;
-				if (codexModel && !showingCodex) refreshCodexUsage(); // first render on a ChatGPT model
-				showingCodex = codexModel;
-				const shown = codexModel ? codexSnapshot : snapshot;
+				// The provider this session bills: Codex for openai-codex models,
+				// Claude otherwise. "active" mode shows only it; "providers" mode
+				// shows each enabled provider (its active account, else its
+				// default) in the saved order, highlighting the billing one.
+				const current: ProviderKind = ctx.model?.provider === CODEX_PROVIDER ? "codex" : "claude";
+				const kinds =
+					statusBar.mode === "active"
+						? [current]
+						: statusBar.providers.filter((p) => p.show).map((p) => p.kind);
+				const wantCodex = kinds.includes("codex");
+				if (wantCodex && !showingCodex) refreshCodexUsage(); // first render showing Codex
+				showingCodex = wantCodex;
+				const segments = kinds.flatMap((kind) => {
+					const snap = kind === "codex" ? codexSnapshot : snapshot;
+					const active = kind === current;
+					return snap ? [{ tiers: buildAccountTiers(theme, snap, active), active }] : [];
+				});
 
 				let pwdLine: string;
-				if (shown) {
-					const tiers = buildAccountTiers(theme, shown);
+				if (segments.length) {
+					const tiers = combineTiers(segments);
 					const GAP = 2;
 					const pwdW = visibleWidth(pwd);
 					// Pick the richest account tier that fits beside at least a
@@ -1212,7 +1387,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// /accts-switcher [default] [provider/name] (also /claude-switcher).
+	// /accts-switcher [default] [provider/name] | statusbar (also /claude-switcher).
 	const switchCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
 		description: "Switch the active account or set a provider default (claude/<name> or codex/<name>)",
 		getArgumentCompletions: async (prefix) => {
@@ -1224,6 +1399,9 @@ export default function (pi: ExtensionAPI) {
 				for (const a of defaultChoices(accounts)) {
 					const value = `default ${a.value}`;
 					if (value.startsWith(prefix)) items.push({ value, label: `default ${a.label}`, description: a.description });
+				}
+				if (STATUS_ARG.startsWith(prefix)) {
+					items.push({ value: STATUS_ARG, label: STATUS_ARG, description: "Choose which providers the status bar shows" });
 				}
 			}
 			return items.length ? items : null;

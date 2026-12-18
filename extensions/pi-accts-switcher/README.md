@@ -6,18 +6,25 @@ you switch accounts **without leaving your session**.
 
 Four features:
 
-1. **Footer status** — the active account, a mini usage bar, percent, and
-   reset countdown, shown on the right of pi's path row (so the footer stays two
-   rows tall):
+1. **Footer status** — 5-hour usage (mini bar, percent, reset countdown) on the
+   right of pi's path row, so the footer stays two rows tall. By default there's
+   one segment per provider, showing its active account or else its default.
+   The provider this session bills is highlighted; the others are dimmed:
 
    ```
-   ~/repos/accts-switcher (main)                  paul-nhost  █░░░░░░░ 13% resets in 3h 30m
-   ↑12k ↓3k $0.412 (sub) 8.1%/200k         claude-opus-4-8 • high
+   ~/repos/accts-switcher (main)   paul-nhost  █░░░░░░░ 13% 3h 30m   paul-codex  ███░░░░░ 40% 1h 5m
+   ↑12k ↓3k $0.412 (sub) 8.1%/200k                                       claude-opus-5-5 • high
    ```
 
-   The account segment degrades gracefully as the terminal narrows: it drops the
-   "resets in" wording, then the countdown, then the bar, keeping at least the
-   account name.
+   `/accts-switcher statusbar` (or **Status bar…** at the bottom of the picker)
+   chooses which providers show and in what order (space/enter toggles,
+   `K`/`J` moves a provider up/down). Its **Mode** row switches to **active only**,
+   which shows just the provider this session bills and follows the model. The
+   layout is saved in `~/.config/accts-switcher/pi-statusbar.json` and applies to
+   every pi window.
+
+   As the terminal narrows, each segment drops the countdown, then the bar,
+   then the percent. If space is still short, only the highlighted provider stays.
 
 2. **`/accts-switcher`** — choose the **active** account, or select **Set
    provider default…** for a provider with multiple accounts. The picker groups
@@ -32,6 +39,7 @@ Four features:
    codex
      personal
    Set provider default…
+   Status bar…
    ```
 
    Arguments and tab completions use `claude/<name>` and `codex/<name>`.

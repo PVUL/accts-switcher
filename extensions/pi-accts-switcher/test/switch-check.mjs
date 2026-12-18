@@ -76,7 +76,7 @@ esac
 	const defaultMenu = ["   claude", "     work", "     other", "   codex", "     work (default)", "     other"];
 	picks.push("Set provider default…", "other");
 	await run("");
-	assert.deepEqual(menus, [[...switchMenu, "   Set provider default…"], defaultMenu]);
+	assert.deepEqual(menus, [[...switchMenu, "   Set provider default…", "   Status bar…"], defaultMenu]);
 	assert.equal(switches().at(-1), "default other"); // first "other" = claude
 	picks.push("Set provider default…", "work (default)");
 	await run("");
@@ -113,6 +113,37 @@ esac
 	await run("other");
 	assert.deepEqual(switches().slice(-2), ["switch other", "switch other"]);
 	assert.equal(reloads, 2);
+
+	// Status bar editor: toggle a provider, reorder, switch mode; saved to disk.
+	const barFile = join(home, ".config/accts-switcher/pi-statusbar.json");
+	const keysFor = (keys) => (factory) => new Promise((resolve) => {
+		const theme = { fg: (_c, t) => t, bold: (t) => t };
+		const ids = { "tui.select.up": "\x1b[A", "tui.select.down": "\x1b[B", "tui.select.confirm": "\r", "tui.select.cancel": "\x1b" };
+		const kb = { matches: (data, id) => ids[id] === data };
+		const ui = factory({ requestRender() {} }, theme, kb, (r) => resolve(r));
+		for (const k of keys) ui.handleInput(k);
+		menus.push(ui.render(120));
+		ui.handleInput("\x1b");
+	});
+	const custom = ctx.ui.custom;
+	ctx.ui.custom = keysFor(["j", " ", "J", "k", "k", "\r"]); // hide claude, move it below codex, mode → active
+	await run("statusbar");
+	assert.deepEqual(JSON.parse(readFileSync(barFile, "utf8")), {
+		mode: "active",
+		providers: [{ kind: "codex", show: true }, { kind: "claude", show: false }],
+	});
+	assert.ok(menus.at(-1).some((l) => l.includes("Mode: active only")));
+	ctx.ui.custom = custom;
+	picks.push("Status bar…");
+	ctx.ui.custom = ((pick) => async (factory) => {
+		ctx.ui.custom = keysFor(["\r"]); // the editor opens next: mode → per provider
+		return pick(factory);
+	})(custom);
+	await run("");
+	ctx.ui.custom = custom;
+	assert.equal(JSON.parse(readFileSync(barFile, "utf8")).mode, "providers");
+	const completions = await cmd.getArgumentCompletions("stat");
+	assert.deepEqual(completions.map((c) => c.value), ["statusbar"]);
 	console.log("Account picker and provider defaults passed");
 } finally {
 	rmSync(home, { recursive: true, force: true });
