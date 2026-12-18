@@ -9,15 +9,16 @@ Four features:
 1. **Footer status** — 5-hour usage (mini bar, percent, reset countdown) on the
    right of pi's path row, so the footer stays two rows tall. By default there's
    one segment per provider, showing its active account or else its default.
-   The provider this session bills is highlighted; the others are dimmed:
+   The provider this session bills is always shown, highlighted, at the right
+   edge (lined up with the model below); the others are dimmed, to its left:
 
    ```
-   ~/repos/accts-switcher (main)   paul-nhost  █░░░░░░░ 13% 3h 30m   paul-codex  ███░░░░░ 40% 1h 5m
-   ↑12k ↓3k $0.412 (sub) 8.1%/200k                                       claude-opus-5-5 • high
+   ~/repos/accts-switcher (main)   paul-codex  ███░░░░░ 40% 1h 5m   paul-nhost  █░░░░░░░ 13% 3h 30m
+   ↑12k ↓3k $0.412 (sub) 8.1%/200k                                            claude-opus-5-5 • high
    ```
 
    `/accts-switcher statusbar` (or **Status bar…** at the bottom of the picker)
-   chooses which providers show and in what order (space/enter toggles,
+   chooses which other providers show and in what order (space/enter toggles,
    `K`/`J` moves a provider up/down). Its **Mode** row switches to **active only**,
    which shows just the provider this session bills and follows the model. The
    layout is saved in `~/.config/accts-switcher/pi-statusbar.json` and applies to

@@ -141,7 +141,8 @@ function configFile(name: string): string {
 //
 // "providers" (default): one usage segment per shown provider, in the saved
 // order — the provider's active account, else its default. The provider THIS
-// session bills is highlighted; the others are dimmed. "active": only the
+// session bills is always shown, highlighted, at the right edge; the others
+// are dimmed. "active": only the
 // provider this session bills (follows the model, so it's never stale).
 
 type StatusMode = "providers" | "active";
@@ -481,7 +482,7 @@ async function editStatusBar(ctx: ExtensionCommandContext): Promise<void> {
 				});
 				lines.push(
 					"",
-					` ${theme.fg("dim", "Each provider shows its active account, else its default; the one this session uses is highlighted.")}`,
+					` ${theme.fg("dim", "Each provider shows its active account, else its default; the one this session uses is always shown, highlighted, on the right.")}`,
 					` ${theme.fg("dim", "↑↓ navigate  enter/space toggle  K/J move up/down  esc done")}`,
 					"",
 					border,
@@ -901,12 +902,15 @@ function installFooter(pi: ExtensionAPI, ctx: ExtensionContext): void {
 				// The provider this session bills: Codex for openai-codex models,
 				// Claude otherwise. "active" mode shows only it; "providers" mode
 				// shows each enabled provider (its active account, else its
-				// default) in the saved order, highlighting the billing one.
+				// default) in the saved order, highlighting the billing one. The
+				// billing provider is always shown (even if hidden), at the right edge
+				// above the model.
 				const current: ProviderKind = ctx.model?.provider === CODEX_PROVIDER ? "codex" : "claude";
-				const kinds =
+				const others =
 					statusBar.mode === "active"
-						? [current]
-						: statusBar.providers.filter((p) => p.show).map((p) => p.kind);
+						? []
+						: statusBar.providers.filter((p) => p.show && p.kind !== current).map((p) => p.kind);
+				const kinds = [...others, current];
 				const wantCodex = kinds.includes("codex");
 				if (wantCodex && !showingCodex) refreshCodexUsage(); // first render showing Codex
 				showingCodex = wantCodex;

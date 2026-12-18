@@ -30,7 +30,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node test/layout-check.mjs && node --experimental-strip-types test/switch-check.mjs && node --experimental-strip-types test/login-check.mjs"
+    "test": "node test/layout-check.mjs && node --experimental-strip-types test/footer-check.mjs && node --experimental-strip-types test/switch-check.mjs && node --experimental-strip-types test/login-check.mjs"
   },
   "dependencies": {
     "@mariozechner/pi-tui": "^0.73.1"
