@@ -16,8 +16,11 @@ try {
 	writeFileSync(join(home, "codex-usage"), JSON.stringify([usage("chatgpt", 40)]));
 	writeFileSync(join(bin, "accts-switcher"), `#!/bin/sh
 case "$*" in
-  'usage --json') cat "$HOME/claude-usage" ;;
+  'usage --json') d=$(cat "$HOME/claude-usage"); sleep "\${USAGE_DELAY:-0}"; printf '%s' "$d" ;;
   'codex usage --json') cat "$HOME/codex-usage" ;;
+  'list --json') echo '[{"name":"nhost","active":false,"linked":true},{"name":"take","active":false,"linked":false}]' ;;
+  'codex list --json') echo '[{"name":"chatgpt","active":true,"linked":true}]' ;;
+  'default take') printf '%s' '[{"name":"nhost","linked":false,"fiveHour":{"utilization":13}},{"name":"take","linked":true,"fiveHour":{"utilization":77}}]' > "$HOME/claude-usage" ;;
   *) echo '[]' ;;
 esac
 `, { mode: 0o755 });
@@ -29,10 +32,10 @@ esac
 	layout("providers", [{ kind: "codex", show: false }, { kind: "claude", show: true }]);
 
 	const { default: install } = await import("../index.ts");
-	const hooks = new Map();
+	const hooks = new Map(), commands = new Map();
 	install({
 		on: (event, handler) => hooks.set(event, handler),
-		registerCommand() {},
+		registerCommand: (name, cmd) => commands.set(name, cmd),
 		appendEntry() {},
 		getThinkingLevel: () => "high",
 	});
@@ -40,7 +43,7 @@ esac
 	const ctx = {
 		hasUI: true,
 		model: { provider: "claude-bridge", id: "claude-opus-5-5" },
-		ui: { setFooter: (f) => { footer = f; } },
+		ui: { setFooter: (f) => { footer = f; }, notify() {} },
 		sessionManager: { getCwd: () => "/tmp/x", getSessionName: () => undefined, getEntries: () => [] },
 		getContextUsage: () => undefined,
 		modelRegistry: { isUsingOAuth: () => true },
@@ -61,7 +64,18 @@ esac
 	assert.deepEqual(order(await row1()), ["nhost", "chatgpt"], "Codex session: codex forced in, on the right");
 	const line = await row1();
 	assert.ok(line.trimEnd().endsWith("40%"), `active segment at the edge: ${line}`);
-	console.log("footer ordering passed");
+
+	// Changing the Claude default during a Codex session updates the footer at
+	// once — even when a poll that read the old state is still in flight.
+	process.env.USAGE_DELAY = "0.4";
+	hooks.get("session_shutdown")();
+	await hooks.get("session_start")({}, ctx); // reinstall → kicks a (slow) usage poll
+	await commands.get("accts-switcher").handler("default claude/take", ctx);
+	await new Promise((r) => setTimeout(r, 1500)); // stale poll + the re-run land
+	const after = ui.render(160)[0];
+	assert.ok(after.includes("take") && !after.includes("nhost"), `footer follows the new default: ${after}`);
+	assert.ok(after.trimEnd().endsWith("40%"), `codex still at the edge: ${after}`);
+	console.log("footer ordering + default refresh passed");
 	process.exit(0);
 } finally {
 	rmSync(home, { recursive: true, force: true });

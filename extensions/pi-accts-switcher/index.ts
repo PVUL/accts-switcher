@@ -91,6 +91,9 @@ interface AccountSnapshot {
 
 let snapshot: AccountSnapshot | null = null;
 let fetchInFlight = false;
+// A refresh asked for while one is running: the running one may have read the
+// state from before a change (e.g. a new provider default), so run again after.
+let refetch = false;
 let requestRender: (() => void) | null = null;
 // The account this session is pinned to. Drives both the footer/usage display
 // and the CLAUDE_SWITCHER_PIN env, so the shown account matches the one the
@@ -298,16 +301,25 @@ const CODEX_PROVIDER = "openai-codex";
 
 let codexSnapshot: AccountSnapshot | null = null;
 let codexFetchInFlight = false;
+let codexRefetch = false;
 // Whether the footer last rendered Codex usage (an openai-codex model, or the
 // codex provider shown in the status bar). ChatGPT usage is only polled while
 // that's true, so sessions that never show it never hit chatgpt.com.
 let showingCodex = false;
 
 function refreshCodexUsage(): void {
-	if (codexFetchInFlight) return;
+	if (codexFetchInFlight) {
+		codexRefetch = true;
+		return;
+	}
 	codexFetchInFlight = true;
 	execFile(SWITCHER_BIN, ["codex", "usage", "--json"], { timeout: 12000 }, (err, stdout) => {
 		codexFetchInFlight = false;
+		if (codexRefetch) {
+			codexRefetch = false;
+			refreshCodexUsage(); // this result may predate the change; use the next one
+			return;
+		}
 		if (err) return; // older binary without `codex`, or offline: keep what we had
 		try {
 			const list = JSON.parse(stdout) as RawUsageEntry[];
@@ -354,10 +366,18 @@ async function listCodexAccounts(): Promise<CodexAccount[]> {
 }
 
 function refreshUsage(): void {
-	if (fetchInFlight) return;
+	if (fetchInFlight) {
+		refetch = true;
+		return;
+	}
 	fetchInFlight = true;
 	execFile(SWITCHER_BIN, ["usage", "--json"], { timeout: 8000 }, (err, stdout) => {
 		fetchInFlight = false;
+		if (refetch) {
+			refetch = false;
+			refreshUsage(); // this result may predate the change; use the next one
+			return;
+		}
 		if (err) return; // best-effort: leave the last snapshot in place
 		try {
 			const entries = JSON.parse(stdout) as RawUsageEntry[];
@@ -1434,6 +1454,10 @@ export default function (pi: ExtensionAPI) {
 			accountsCache = null;
 			if (setDefault) {
 				if (ctx.model?.provider === CODEX_PROVIDER) followClaudeLink();
+				// The footer shows a non-active provider's default: refresh it now
+				// instead of waiting for the next poll.
+				if (kind === "codex") refreshCodexUsage();
+				else refreshUsage();
 				ctx.ui.notify(`Default → ${value} (active account unchanged)`, "info");
 				return;
 			}
