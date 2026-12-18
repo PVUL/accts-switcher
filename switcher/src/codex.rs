@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 pub const PROVIDER_ID: &str = "openai-codex";
 
 /// Human label for this provider.
-pub const PROVIDER_LABEL: &str = "ChatGPT";
+pub const PROVIDER_LABEL: &str = "Codex";
 
 /// Suffix of each account's auth file inside the accounts dir.
 const ACCOUNT_FILE_SUFFIX: &str = ".auth.json";

@@ -257,7 +257,7 @@ The **active profile is left alone**: the token is keyed to the profile's own
 directory, so re-signing an account in never means switching to it. Cancelling
 the flow (`Ctrl-C`) leaves the existing login untouched.
 
-### ChatGPT accounts (pi's openai-codex provider)
+### Codex accounts (ChatGPT subscriptions for pi's openai-codex provider)
 
 pi stores every provider's login in one file, `~/.pi/agent/auth.json`, but it
 **follows that file if it's a symlink** (it writes through the link and locks
@@ -282,7 +282,7 @@ accts-switcher codex list             # or: codex current / codex usage
 accts-switcher codex adopt mine       # take over an auth.json you signed into with pi's /login
 ```
 
-(`chatgpt` and `openai` are aliases for `codex`.) In the TUI, ChatGPT accounts
+(`chatgpt` and `openai` are aliases for `codex`.) In the TUI, Codex accounts
 are listed after the Claude ones and Enter switches whichever row is selected;
 `S` `A` asks which subscription a new account is for, and `S` `L` re-runs a
 ChatGPT sign-in. Sign-in is a port of pi's own `/login openai-codex` flows, so
@@ -294,12 +294,33 @@ a switch applies to every pi process on the machine. A pre-existing regular
 auth.json is never clobbered: an empty one is backed up to
 `auth.json.pre-accts-switcher`, one holding credentials must be `codex adopt`ed.
 
+### Active account and provider defaults
+
+**Enter** activates the selected account, marked with **✓**. **D** saves it as
+its provider’s default without switching the active account. Providers with
+only one account use it automatically, so the TUI hides the default marker
+and shortcut for them. Both views show the provider alongside the plan,
+for example `work (Claude Team)` or `personal (Codex Plus)`.
+
+```sh
+accts-switcher switch work         # activate claude/work
+accts-switcher default personal    # save claude/personal for when Claude isn't active
+accts-switcher codex default pro   # use codex/pro for Codex subagents
+```
+
+Claude subagents now use `claude/work`, not `claude/personal`. When you
+activate a Codex account, the Claude link returns to `claude/personal`.
+Without a saved preference, the provider keeps its last linked account.
+Defaults are stored per provider in `profiles.json`. Links are machine-wide;
+existing pinned Claude conversations keep their own accounts.
+
 ### TUI keys
 
 | Key              | Action                                                       |
 | ---------------- | ------------------------------------------------------------ |
 | `↑`/`k`, `↓`/`j` | Move selection (incl. the header auto-refresh toggle)        |
 | `Enter`          | Switch to the selected profile; press it again on the now-active profile to close. Toggles auto-refresh when the header is focused |
+| `D`              | Set the selected account as its provider’s default |
 | `R`              | Manual refresh of usage (also resets the auto-refresh timer) |
 | `M`              | Toggle the compact (minimal) one-line-per-profile view       |
 | `S`              | Open the settings menu (`Esc` backs out)                     |

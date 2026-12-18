@@ -72,6 +72,7 @@ impl Manager {
         let cp = self.codex_paths();
         let active = self.meta.codex.active.as_deref();
         let primary = self.primary() == Provider::Codex;
+        let default = self.default_name(Provider::Codex, primary);
         let mut out: Vec<Profile> = self
             .meta
             .codex
@@ -92,6 +93,7 @@ impl Manager {
                     exists: path.is_file(),
                     authenticated: cred.is_some(),
                     linked: active == Some(m.name.as_str()),
+                    is_default: default == Some(m.name.as_str()),
                     active: primary && active == Some(m.name.as_str()),
                     path,
                 }
@@ -179,7 +181,7 @@ impl Manager {
     }
 
     /// Point pi's auth.json at `name` without changing the primary provider.
-    fn codex_link(&mut self, name: &str) -> Result<()> {
+    pub(super) fn codex_link(&mut self, name: &str) -> Result<()> {
         self.sync_from_disk()?;
         if !self.meta.codex.contains(name) {
             return Err(Error::UnknownProfile(name.to_string()));
@@ -302,6 +304,7 @@ impl Manager {
             }
         }
         self.meta.codex.find_mut(old).expect("checked").name = new.to_string();
+        self.rename_default(Provider::Codex, old, Some(new));
         if was_active {
             self.meta.codex.active = Some(new.to_string());
         }
@@ -323,6 +326,7 @@ impl Manager {
             return Err(Error::CannotDeleteLastActive);
         }
         self.meta.codex.profiles.retain(|p| p.name != name);
+        self.rename_default(Provider::Codex, name, None);
         let cp = self.codex_paths();
         if was_active {
             // Move pi off this file before it goes anywhere.

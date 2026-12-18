@@ -24,7 +24,7 @@ pub fn run(manager: &mut Manager) -> Result<()> {
     if manager.profiles().is_empty() && manager.codex_profiles().is_empty() {
         eprintln!("No accounts yet. Add one with:");
         eprintln!("  accts-switcher add <name>           (Claude)");
-        eprintln!("  accts-switcher codex login <name>   (ChatGPT)");
+        eprintln!("  accts-switcher codex login <name>   (Codex)");
         return Ok(());
     }
 
@@ -59,7 +59,7 @@ pub fn run(manager: &mut Manager) -> Result<()> {
             // off to); the account is created/updated only if it succeeds.
             let method = crate::codex_oauth::Method::default_for_env();
             if let Err(e) = crate::commands::codex_login(manager, &l.name, method) {
-                eprintln!("accts-switcher: ChatGPT sign-in for '{}' failed: {e}", l.name);
+                eprintln!("accts-switcher: Codex sign-in for '{}' failed: {e}", l.name);
             }
         }
         None => {}
@@ -232,6 +232,7 @@ fn handle_normal(app: &mut App, key: KeyEvent) {
         KeyCode::Down | KeyCode::Char('j') => app.select_next(),
         KeyCode::Up | KeyCode::Char('k') => app.select_prev(),
         KeyCode::Enter => app.activate(),
+        KeyCode::Char('d') | KeyCode::Char('D') if !app.header_focused() => app.set_default(),
         KeyCode::Char('r') | KeyCode::Char('R') => app.manual_refresh(),
         KeyCode::Char('m') | KeyCode::Char('M') => app.toggle_compact(),
         KeyCode::Char('s') | KeyCode::Char('S') => app.open_settings(),

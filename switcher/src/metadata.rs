@@ -1,9 +1,7 @@
-//! Persistence of the UI-only metadata file (`profiles.json`).
-//!
-//! The symlink is the *source of truth* for which profile is active — this file
-//! only records display information (order, cached email, last-used time) so the
-//! TUI has something to show without probing the filesystem every frame.
+//! Persistent preferences and cached profile information. Symlinks remain
+//! authoritative for the live accounts; saved defaults are independent.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -107,6 +105,10 @@ pub struct Metadata {
     pub active: Option<String>,
     #[serde(default)]
     pub profiles: Vec<ProfileMeta>,
+    /// Explicit account preferences keyed by provider ID. Unlike the live
+    /// links, these survive activating another account on the same provider.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<String, String>,
     /// Directories the user explicitly declined to adopt, in portable
     /// `~`-relative form. Discovery skips these so the setup wizard stops
     /// re-offering a directory the user has already said no to.
@@ -234,6 +236,7 @@ mod tests {
                 path: "~/.claude-work".into(),
                 email: Some("paul@nhost.io".into()),
             }],
+            defaults: BTreeMap::from([("claude".into(), "work".into())]),
             ignored: vec!["~/.claude".into()],
             settings: Settings {
                 auto_refresh: true,

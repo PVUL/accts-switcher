@@ -68,6 +68,8 @@ pub struct Profile {
     /// The account its provider's symlink points at — what that provider's
     /// tools (and subagents running on it) use right now. One per provider.
     pub linked: bool,
+    /// Preferred account when this provider isn't active.
+    pub is_default: bool,
     /// The single account you're "on": the linked account of the *primary*
     /// provider. At most one profile across all providers is active; the other
     /// provider's linked account stays usable (e.g. by subagents) but isn't it.
@@ -80,6 +82,15 @@ impl Profile {
     /// usage-cache entries stay valid.
     pub fn key(&self) -> String {
         profile_key(self.provider, &self.name)
+    }
+
+    /// TUI label. Keep the provider visible even when the plan is unknown.
+    pub fn display_name(&self) -> String {
+        let provider = self.provider.label();
+        match &self.plan {
+            Some(plan) => format!("{} ({provider} {plan})", self.name),
+            None => format!("{} ({provider})", self.name),
+        }
     }
 
     /// The parenthetical identity shown after the name: "email · Plan".

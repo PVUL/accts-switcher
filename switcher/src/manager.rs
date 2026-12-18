@@ -92,10 +92,7 @@ impl Manager {
         self.update(|m| m.usage_cache = Some(cache))
     }
 
-    /// The primary provider: the one whose linked account is *the* active
-    /// account. Only one account is ever active; the other provider keeps its
-    /// link (so e.g. a subagent on that provider still has an account) but is
-    /// secondary. Defaults to Claude, or ChatGPT when no Claude profile is linked.
+    /// Only one provider is active. Every other provider uses its own default.
     pub fn primary(&self) -> Provider {
         let stored = fs::read_to_string(self.paths.primary_file())
             .ok()
@@ -107,12 +104,70 @@ impl Manager {
         }
     }
 
-    /// Make `provider` primary, so its linked account becomes the one active
-    /// account (and the other provider's account is shown as secondary).
-    pub fn set_primary(&self, provider: Provider) -> Result<()> {
+    /// The active account overrides its provider's preference. Restore the
+    /// saved defaults on the remaining providers without activating them.
+    fn set_primary(&mut self, provider: Provider) -> Result<()> {
         fs::create_dir_all(&self.paths.config_dir)?;
         symlink::atomic_write(&self.paths.primary_file(), format!("{}\n", provider.id()).as_bytes())?;
+        for (id, name) in self.meta.defaults.clone() {
+            if let Some(other) = Provider::from_id(&id) {
+                if other != provider && self.has_account(other, &name) {
+                    self.link_default(other, &name)?;
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn has_account(&self, provider: Provider, name: &str) -> bool {
+        match provider {
+            Provider::Claude => self.meta.contains(name),
+            Provider::Codex => self.meta.codex.contains(name),
+        }
+    }
+
+    fn link_default(&mut self, provider: Provider, name: &str) -> Result<()> {
+        match provider {
+            Provider::Claude if self.meta.active.as_deref() != Some(name) => self.link(name),
+            Provider::Codex if self.meta.codex.active.as_deref() != Some(name) => self.codex_link(name),
+            _ => Ok(()),
+        }
+    }
+
+    /// Without an explicit preference, keep the provider's existing link
+    /// (including the automatic first-account link). Never infer a preference
+    /// from a session pin or a temporary active-account override.
+    fn default_name(&self, provider: Provider, primary: bool) -> Option<&str> {
+        let saved = self.meta.defaults.get(provider.id()).filter(|n| self.has_account(provider, n));
+        if saved.is_some() || primary {
+            return saved.map(String::as_str);
+        }
+        match provider {
+            Provider::Claude => self.meta.active.as_deref(),
+            Provider::Codex => self.meta.codex.active.as_deref(),
+        }
+    }
+
+    pub fn set_default(&mut self, provider: Provider, name: &str) -> Result<()> {
+        self.sync_from_disk()?;
+        if !self.has_account(provider, name) {
+            return Err(Error::UnknownProfile(name.to_string()));
+        }
+        if provider != self.primary() {
+            self.link_default(provider, name)?;
+        }
+        self.update(|meta| {
+            meta.defaults.insert(provider.id().to_owned(), name.to_owned());
+        })
+    }
+
+    fn rename_default(&mut self, provider: Provider, old: &str, new: Option<&str>) {
+        if self.meta.defaults.get(provider.id()).is_some_and(|n| n == old) {
+            self.meta.defaults.remove(provider.id());
+            if let Some(new) = new {
+                self.meta.defaults.insert(provider.id().to_owned(), new.to_owned());
+            }
+        }
     }
 
     /// Determine the active profile name by resolving the symlink target and
@@ -148,6 +203,7 @@ impl Manager {
 
     fn profiles_marking(&self, linked: Option<&str>) -> Vec<Profile> {
         let primary = self.primary() == Provider::Claude;
+        let default = self.default_name(Provider::Claude, primary);
         let mut profiles: Vec<Profile> = self
             .meta
             .profiles
@@ -177,6 +233,7 @@ impl Manager {
                     exists,
                     authenticated: account.authenticated,
                     linked: is_linked,
+                    is_default: default == Some(m.name.as_str()),
                     active: is_linked && primary,
                     path,
                 }
@@ -433,7 +490,6 @@ impl Manager {
         Ok(true)
     }
 
-    /// Switch the active profile by repointing the symlink atomically.
     /// Switch to `name`: link it and make Claude primary, so it becomes the one
     /// active account.
     pub fn switch(&mut self, name: &str) -> Result<()> {
@@ -492,6 +548,7 @@ impl Manager {
         let m = self.meta.find_mut(old).unwrap();
         m.name = new.to_string();
         m.path = self.paths.contract(&new_path);
+        self.rename_default(Provider::Claude, old, Some(new));
 
         if was_active {
             self.meta.active = Some(new.to_string());
@@ -521,6 +578,7 @@ impl Manager {
         }
 
         self.meta.profiles.retain(|p| p.name != name);
+        self.rename_default(Provider::Claude, name, None);
         // Persist before switching: switch() re-syncs from disk first.
         self.save()?;
 

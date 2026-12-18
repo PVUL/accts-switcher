@@ -26,6 +26,10 @@ pub enum Command {
         /// Profile name to activate.
         name: String,
     },
+    /// Set the provider default without changing the active account.
+    Default {
+        name: String,
+    },
     /// Add a new profile (creates its directory if missing).
     Add {
         /// Profile name.
@@ -122,6 +126,10 @@ pub enum CodexCommand {
     /// Switch the ChatGPT account pi uses.
     Switch {
         /// Account name.
+        name: String,
+    },
+    /// Set the provider default without changing the active account.
+    Default {
         name: String,
     },
     /// Sign a ChatGPT account in (creating it if new). Re-run to sign back in.

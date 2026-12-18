@@ -11,10 +11,14 @@ use crate::cli::{CodexCommand, Command};
 use crate::error::Result;
 use crate::manager::Manager;
 use crate::paths::ACTIVE_LINK;
-use crate::profile::Profile;
+use crate::profile::{Profile, Provider};
 
 pub fn run(cmd: Command, mgr: &mut Manager) -> Result<()> {
     match cmd {
+        Command::Default { name } => {
+            mgr.set_default(Provider::Claude, &name)?;
+            println!("Default → claude/{name}");
+        }
         Command::Switch { name } => {
             mgr.switch(&name)?;
             println!("Switched {name} — relaunch Claude in this terminal or start new session.");
@@ -47,7 +51,7 @@ pub fn run(cmd: Command, mgr: &mut Manager) -> Result<()> {
             println!("Renamed '{old}' to '{new}'.");
         }
         Command::Current => match mgr.current() {
-            Some(p) if p.provider == crate::profile::Provider::Codex => {
+            Some(p) if p.provider == Provider::Codex => {
                 println!("{} [{}]", describe(&p), p.provider.label())
             }
             Some(p) => println!("{}", describe(&p)),
@@ -255,6 +259,11 @@ fn codex(cmd: CodexCommand, mgr: &mut Manager) -> Result<()> {
             }
             Ok(())
         }
+        CodexCommand::Default { name } => {
+            mgr.set_default(Provider::Codex, &name)?;
+            println!("Default → codex/{name}");
+            Ok(())
+        }
         CodexCommand::Switch { name } => {
             mgr.codex_switch(&name)?;
             println!("Switched to ChatGPT {name} — running pi sessions use it from their next request.");
@@ -328,6 +337,7 @@ fn codex_list(mgr: &Manager, json: bool) -> Result<()> {
                     "plan": p.plan,
                     "active": p.active,
                     "linked": p.linked,
+                    "default": p.is_default,
                     "authenticated": p.authenticated,
                     "lastUsed": p.last_used,
                 })
@@ -458,6 +468,7 @@ fn usage_json(p: &Profile, usage: Option<&crate::usage::Usage>, cached: bool) ->
         "plan": p.plan,
         "active": p.active,
         "linked": p.linked,
+        "default": p.is_default,
         "available": usage.is_some(),
         "cached": cached && usage.is_some(),
         "fiveHour": usage.and_then(|u| win(u.five_hour.as_ref())),
@@ -466,12 +477,11 @@ fn usage_json(p: &Profile, usage: Option<&crate::usage::Usage>, cached: bool) ->
     })
 }
 
-/// `*` the one active account; `~` linked for its provider but secondary
-/// (subagents on that provider use it).
+/// `*` the active account; `~` a provider default.
 fn marker(p: &Profile) -> &'static str {
     if p.active {
         "*"
-    } else if p.linked {
+    } else if p.is_default {
         "~"
     } else {
         " "
@@ -572,6 +582,7 @@ fn profiles_to_json(profiles: &[Profile]) -> String {
                 "plan": p.plan,
                 "active": p.active,
                 "linked": p.linked,
+                "default": p.is_default,
                 "exists": p.exists,
                 "authenticated": p.authenticated,
                 "lastUsed": p.last_used,

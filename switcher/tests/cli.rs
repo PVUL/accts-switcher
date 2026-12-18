@@ -30,6 +30,8 @@ impl Harness {
             .args(args)
             .env("ACCTS_SWITCHER_HOME", &self.home)
             .env("ACCTS_SWITCHER_CONFIG_DIR", &self.config)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("CLAUDE_SWITCHER_PIN")
             .output()
             .expect("failed to run accts-switcher")
     }
@@ -367,6 +369,46 @@ fn codex_run(h: &Harness, args: &[&str]) -> Output {
         .env_remove("PI_CODING_AGENT_DIR")
         .output()
         .unwrap()
+}
+
+#[test]
+fn active_overrides_saved_defaults_until_switching_providers() {
+    let h = Harness::new();
+    let accounts = h.config.join("openai-codex");
+    std::fs::create_dir_all(&accounts).unwrap();
+    for name in ["work", "other"] {
+        assert!(h.run(&["add", name]).status.success());
+        std::fs::write(
+            accounts.join(format!("{name}.auth.json")),
+            r#"{"openai-codex":{"type":"oauth","access":"fake","refresh":"r","expires":9999999999999,"accountId":"acct"}}"#,
+        )
+        .unwrap();
+    }
+    let auth = h.home.join(".pi/agent/auth.json");
+    assert!(h.run(&["codex", "default", "other"]).status.success());
+    assert_eq!(std::fs::read_link(&auth).unwrap(), accounts.join("other.auth.json"));
+    assert!(h.run(&["default", "other"]).status.success());
+    assert_eq!(h.link_target().unwrap(), h.home.join(".claude-work"));
+    assert_eq!(stdout(&h.run(&["current"])).trim(), "work");
+
+    assert!(!h.run(&["default", "missing"]).status.success());
+    assert!(h.run(&["codex", "switch", "work"]).status.success());
+    assert_eq!(h.link_target().unwrap(), h.home.join(".claude-other"));
+    assert_eq!(std::fs::read_link(&auth).unwrap(), accounts.join("work.auth.json"));
+    let out = h.run(&["codex", "list", "--json"]);
+    let list: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(list[0]["name"], "work");
+    assert_eq!(list[0]["active"], true);
+    assert_eq!(list[1]["default"], true);
+    assert_eq!(list[1]["linked"], false);
+
+    assert!(h.run(&["codex", "rename", "other", "renamed"]).status.success());
+    assert!(h.run(&["switch", "work"]).status.success());
+    assert_eq!(std::fs::read_link(&auth).unwrap(), accounts.join("renamed.auth.json"));
+    assert_eq!(h.link_target().unwrap(), h.home.join(".claude-work"));
+    assert!(h.run(&["remove", "other"]).status.success());
+    assert!(h.run(&["codex", "switch", "work"]).status.success());
+    assert_eq!(h.link_target().unwrap(), h.home.join(".claude-work"));
 }
 
 #[test]

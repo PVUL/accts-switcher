@@ -291,11 +291,12 @@ impl<'m> App<'m> {
         self.usage.get(key)
     }
 
-    /// Whether both Claude and ChatGPT accounts are listed (rows then carry a
-    /// provider label).
-    pub fn mixed_providers(&self) -> bool {
-        let first = self.profiles.first().map(|p| p.provider);
-        self.profiles.iter().any(|p| Some(p.provider) != first)
+    pub fn has_multiple_accounts(&self, provider: Provider) -> bool {
+        self.profiles.iter().filter(|p| p.provider == provider).nth(1).is_some()
+    }
+
+    pub fn can_set_default(&self) -> bool {
+        self.selected_profile().is_some_and(|p| self.has_multiple_accounts(p.provider))
     }
 
     /// True while any usage lookup is still in flight.
@@ -508,10 +509,24 @@ impl<'m> App<'m> {
         self.usage_persist_pending = true;
     }
 
-    pub fn switch_selected(&mut self) {
-        let Some((provider, name)) = self.selected_profile().map(|p| (p.provider, p.name.clone())) else {
+    pub fn set_default(&mut self) {
+        if !self.can_set_default() {
+            self.status = Some("This provider's only account is used automatically.".into());
             return;
-        };
+        }
+        let Some(p) = self.selected_profile() else { return };
+        let (provider, name, key, label) = (p.provider, p.name.clone(), p.key(), p.display_name());
+        self.status = Some(match self.manager.set_default(provider, &name) {
+            Ok(()) => format!("Default → {label}"),
+            Err(e) => format!("Error: {e}"),
+        });
+        self.reload();
+        self.select_by_key(&key);
+    }
+
+    pub fn switch_selected(&mut self) {
+        let Some(p) = self.selected_profile() else { return };
+        let (provider, name, label) = (p.provider, p.name.clone(), p.display_name());
         let result = match provider {
             Provider::Claude => self.manager.switch(&name),
             Provider::Codex => self.manager.codex_switch(&name),
@@ -524,9 +539,9 @@ impl<'m> App<'m> {
             Ok(()) => {
                 self.status = Some(match provider {
                     Provider::Claude => {
-                        format!("Switched {name} — relaunch Claude in this terminal or start new session.")
+                        format!("Switched to {label} — relaunch Claude or start a new session.")
                     }
-                    Provider::Codex => format!("Switched ChatGPT to {name} — pi uses it from its next request."),
+                    Provider::Codex => format!("Switched to {label} — pi uses it from its next request."),
                 })
             }
             Err(e) => self.status = Some(format!("Error: {e}")),
@@ -689,7 +704,7 @@ impl<'m> App<'m> {
             },
             Provider::Codex => {
                 if self.profiles.iter().any(|p| p.provider == Provider::Codex && p.name == name) {
-                    self.status = Some(format!("Error: a ChatGPT account named '{name}' already exists"));
+                    self.status = Some(format!("Error: a Codex account named '{name}' already exists"));
                     self.mode = Mode::Normal;
                     return;
                 }
@@ -1209,7 +1224,7 @@ mod tests {
         seed_codex(&mut mgr, "gpt-b", "b@x.co");
 
         let mut app = App::new(&mut mgr);
-        assert!(app.mixed_providers());
+        assert!(app.can_set_default());
         let providers: Vec<Provider> = app.profiles().iter().map(|p| p.provider).collect();
         assert_eq!(providers, vec![Provider::Claude, Provider::Claude, Provider::Codex, Provider::Codex]);
 
@@ -1226,7 +1241,7 @@ mod tests {
         let work = find(&app, "work");
         assert!(work.linked && !work.active, "Claude stays linked but secondary");
         assert_eq!(active_count(&app), 1, "exactly one active account");
-        assert!(app.status.as_deref().unwrap().contains("ChatGPT"));
+        assert!(app.status.as_deref().unwrap().contains("gpt-b (Codex Plus)"));
         assert_eq!(app.selected_profile().unwrap().name, "gpt-b", "highlight follows the switch");
 
         // Switching back to a Claude profile flips primary back.
@@ -1236,6 +1251,39 @@ mod tests {
         let gpt = find(&app, "gpt-b");
         assert!(gpt.linked && !gpt.active, "ChatGPT stays linked but secondary");
         assert_eq!(active_count(&app), 1);
+    }
+
+    #[test]
+    fn default_key_preserves_active_provider_and_selection() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let dir = tempdir().unwrap();
+        let mut mgr = manager(dir.path());
+        std::env::remove_var("PI_CODING_AGENT_DIR");
+        mgr.add("work", None).unwrap();
+        mgr.add("personal", None).unwrap();
+        seed_codex(&mut mgr, "work", "a@x.co");
+        seed_codex(&mut mgr, "personal", "b@x.co");
+        let mut app = App::new(&mut mgr);
+        let key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+
+        app.select_by_key("personal");
+        super::super::handle_key(&mut app, key);
+        assert!(!app.selected_profile().unwrap().linked);
+        assert!(app.selected_profile().unwrap().is_default);
+        app.select_by_key(&crate::profile::profile_key(Provider::Codex, "personal"));
+        super::super::handle_key(&mut app, key);
+        assert_eq!(app.status.as_deref(), Some("Default → personal (Codex Plus)"));
+        let selected = app.selected_profile().unwrap();
+        assert!(selected.linked && !selected.active);
+        assert_eq!(selected.display_name(), "personal (Codex Plus)");
+        assert!(app.profiles().iter().any(|p| p.active && p.provider == Provider::Claude && p.name == "work"));
+
+        app.activate();
+        app.select_by_key("personal");
+        assert!(app.selected_profile().unwrap().linked);
+        assert!(app.profiles().iter().any(|p| p.active && p.provider == Provider::Codex && p.name == "personal"));
+        assert_eq!(app.profiles().iter().filter(|p| p.linked).count(), 2);
     }
 
     #[test]
